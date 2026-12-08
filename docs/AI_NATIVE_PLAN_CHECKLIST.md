@@ -625,12 +625,12 @@ Headless first (`saturn-cli` + `saturn-mcp` daemon), then desktop shell.
 ### XP1 — CI check matrix & breakage inventory
 - [x] Add `cargo check --workspace` jobs on `windows-latest` and `macos-latest` to GitHub Actions (Lane 3) — `.github/workflows/cross-platform-check.yml`.
 - [x] Document the Unix-specific dependency inventory (Lane 4) — `docs/audit/xp1-breakage-inventory.md` (static inventory plus real first-error rows from runs 45573171772/45574626307/45575911665/45577028503).
-- [ ] **Gate:** CI check runs green on Windows and macOS; breakage catalog filled with the first real compiler/pkg-config errors. **Catalog filled; gate red by design** — macOS fails on `wgpu::hal::vulkan` in `gpu_context.rs`, Windows fails in `ort-sys` DirectML staging. XP2/XP3 must resolve both before this gate closes.
+- [ ] **Gate:** CI check runs green on Windows and macOS; breakage catalog filled with the first real compiler/pkg-config errors. **Catalog filled; macOS green (run 48075328113, 2026-12-08), Windows still red** on `ort-sys` DirectML staging. XP3 must fix ORT provisioning before this gate closes.
 
 ### XP2 — `saturn-platform` abstraction crate
 - [x] Create `crates/saturn-platform` (dependency-free) with `dirs` (config/cache/data/runtime + previews path preserving Linux semantics, trusted CLAP roots, shared-memory dir, owner-only restriction), `gpu` (Vulkan/Metal/Dx12 selection, DMA-BUF availability), and `ipc` (Unix socket vs Windows named-pipe endpoints). Wired into `saturn-render` (previews dir; `gpu_context` backend selection with Linux-only DMA-BUF import, removing the recorded macOS `wgpu::hal::vulkan` compile failure) and `saturn-core` (CLAP trust roots). Shared-memory ring transport and sandboxing remain Unix-only until XP3.
 - [x] Add CI grep gate preventing new `cfg(unix)` or raw Linux paths outside `saturn-platform` (Lane 4) — `scripts/check-platform.mjs` wired into `ci.yml`, negative-control verified; 13 pre-existing files baselined until their XP3 ports.
-- [ ] **Gate:** `cargo test -p saturn-platform` passes across Linux, Windows, macOS; zero raw `cfg(unix)` leaks. **Partial:** Linux green; all-platform proof awaits the XP1 matrix going green on the new code, and 13 baselined files still leak until XP3 migrates them.
+- [ ] **Gate:** `cargo test -p saturn-platform` passes across Linux, Windows, macOS; zero raw `cfg(unix)` leaks. **Partial:** Linux green and macOS `cargo check` green (run 48075328113); Windows pending XP3 ORT fix, and 13 baselined files still leak until XP3 migrates them.
 
 ### XP3 — Headless cross-platform (CLI + MCP daemon)
 - [ ] Port `saturn-cli` and `saturn-mcp` daemon to macOS and Windows using `saturn-platform` (Lane 4).
