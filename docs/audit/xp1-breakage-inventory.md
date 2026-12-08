@@ -28,8 +28,8 @@ green and add install proofs.
 
 | Runner | Run | Result | First root cause |
 |---|---|---|---|
-| macOS (`macos-latest`) | [48075328113](https://github.com/zvirox/easy-edits-pro/actions/runs/48075328113) | **PASS** (2026-12-08) | Previously `E0432: unresolved import wgpu::hal::vulkan` in `gpu_context.rs`; fixed by XP2 backend selection + cfg-gated DMA-BUF import in `saturn-platform`/`gpu_context.rs` |
-| Windows (`windows-latest`) | [48075328113](https://github.com/zvirox/easy-edits-pro/actions/runs/48075328113) | FAIL (exit 1) | `ort-sys v2.0.0-rc.10` build script still panics staging DirectML.dll; ONNX Runtime prebuilt setup is Windows-incomplete (XP3) |
+| macOS (`macos-latest`) | [48095057524](https://github.com/zvirox/easy-edits-pro/actions/runs/48095057524) | **PASS** (2026-12-08) | Previously `E0432: unresolved import wgpu::hal::vulkan` in `gpu_context.rs`; fixed by XP2 backend selection + cfg-gated DMA-BUF import. Job also builds and smokes `saturn-cli`/`saturn-mcp` |
+| Windows (`windows-latest`) | [48095057524](https://github.com/zvirox/easy-edits-pro/actions/runs/48095057524) | **PASS** (2026-12-08) | Fixed via explicit ONNX Runtime 1.22 provisioning (`ORT_LIB_LOCATION`), CI-local whisper binding generation, Unix-gated sandbox/UDS/worker stubs, and cfg(unix)-gating the upstream `starship-plugin` dependency. Job also builds and smokes `saturn-cli`/`saturn-mcp` |
 
 Earlier runs in this sequence exposed two setup issues that are now fixed in
 the workflow: a missing `pkg-config` on the Windows runner, and the GStreamer
@@ -42,9 +42,14 @@ MSI installing under `C:\Program Files\gstreamer\...` rather than
   `saturn-platform::gpu` (Metal on macOS) and the Vulkan DMA-BUF import is
   cfg-gated to Linux; the macOS `cargo check` job is green in run 48075328113.
   Runtime GPU behaviour on macOS remains unproven until XP4.
-- **Windows:** `ort-sys` cannot stage its DirectML dependency in this runner.
-  XP2/XP3 need a deterministic ONNX Runtime provisioning path and a Windows
-  shared-library layout before the perception crate compiles.
+- **Windows: RESOLVED (XP3, 2026-12-08).** The workflow provisions ONNX
+  Runtime 1.22 explicitly (`ORT_LIB_LOCATION`), generates whisper bindings
+  with a CI-local config strip + libclang, and the remaining Unix-only code
+  (plugin sandbox, UDS server, plugin worker, AF9 UDS tests, upstream
+  `starship-plugin`) is cfg-gated with typed unsupported errors. Both Tier 2
+  jobs — check plus headless binary smoke — are green in run 48095057524.
+  Runtime GPU/plugin behaviour on Windows remains unproven until XP3 runtime
+  work and XP4.
 - The static inventory above remains the roadmap for the remaining Unix paths
   (UDS bridge, `/dev/shm` sandbox, XDG dirs, CLAP trust paths, VA-API).
 
