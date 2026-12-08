@@ -38,12 +38,38 @@ jobs:
         run: cargo check --workspace --all-targets
 
       # XP3 smoke: the headless agent surface must link and run, not just
-      # type-check. stdio MCP help exits without entering the serve loop.
+      # type-check: CLI catalogue, MCP stdio initialize handshake, and the
+      # control daemon's unauthenticated /health over loopback TCP.
       - name: Build and smoke headless binaries
         run: |
-          cargo build -p saturn-cli -p saturn-mcp
+          cargo build -p saturn-cli -p saturn-mcp -p saturn-control
           ./target/debug/saturn-cli commands > /dev/null
           ./target/debug/saturn-mcp --help
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci-smoke","version":"0"}}}' | ./target/debug/saturn-mcp > mcp-smoke.txt 2>/dev/null &
+          mcp_pid=$!
+          sleep 6
+          kill $mcp_pid 2>/dev/null || true
+          grep -q '"id":1' mcp-smoke.txt
+          ./target/debug/saturn-control --port 18099 > control-smoke.log 2>&1 &
+          ctl_pid=$!
+          health=""
+          for attempt in $(seq 1 20); do
+            health=$(curl -s http://127.0.0.1:18099/health || true)
+            case "$health" in *'"status":"ok"'*) break;; esac
+            sleep 1
+          done
+          kill $ctl_pid 2>/dev/null || true
+          case "$health" in *'"status":"ok"'*) ;; *) echo "health smoke failed: $health"; exit 1;; esac
+
+      - name: Upload headless binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: easy-edits-pro-headless-macos-${{ github.run_id }}
+          path: |
+            target/debug/saturn-cli
+            target/debug/saturn-mcp
+            target/debug/saturn-control
+          if-no-files-found: error
 
   check-windows:
     name: cargo check (Windows)
@@ -96,12 +122,41 @@ jobs:
         run: cargo check --workspace --all-targets
 
       # XP3 smoke: the headless agent surface must link and run, not just
-      # type-check. stdio MCP help exits without entering the serve loop.
+      # type-check: CLI catalogue, MCP stdio initialize handshake, and the
+      # control daemon's unauthenticated /health over loopback TCP.
       - name: Build and smoke headless binaries
         shell: pwsh
         run: |
-          cargo build -p saturn-cli -p saturn-mcp
+          cargo build -p saturn-cli -p saturn-mcp -p saturn-control
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ./target/debug/saturn-cli.exe commands | Out-Null
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ./target/debug/saturn-mcp.exe --help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $init = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci-smoke","version":"0"}}}'
+          $resp = $init | & ./target/debug/saturn-mcp.exe 2>$null
+          if ($resp -notmatch '"id":1') { throw "MCP initialize smoke failed: $resp" }
+          $proc = Start-Process ./target/debug/saturn-control.exe -ArgumentList '--port','18099' -PassThru -NoNewWindow
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 20; $i++) {
+              try {
+                $r = Invoke-WebRequest http://127.0.0.1:18099/health -UseBasicParsing
+                if ($r.Content -match '"status":"ok"') { $ok = $true; break }
+              } catch {}
+              Start-Sleep 1
+            }
+            if (-not $ok) { throw "control /health smoke failed" }
+          } finally {
+            Stop-Process $proc -ErrorAction SilentlyContinue
+          }
+
+      - name: Upload headless binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: easy-edits-pro-headless-windows-${{ github.run_id }}
+          path: |
+            target/debug/saturn-cli.exe
+            target/debug/saturn-mcp.exe
+            target/debug/saturn-control.exe
+          if-no-files-found: error
