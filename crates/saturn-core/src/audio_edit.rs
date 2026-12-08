@@ -26,6 +26,12 @@ pub struct RenderedAudio {
 pub struct RoomToneInsert {
     pub start: Tick,
     pub audio: RenderedAudio,
+    /// Gap this insert covers when placed under dialogue edges. `None` keeps
+    /// the legacy exact-gap fill on the dialogue track itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap_start: Option<Tick>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap_end: Option<Tick>,
 }
 
 /// Minimal neutral audio clip, with all further processing left on its track.

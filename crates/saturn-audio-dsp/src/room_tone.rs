@@ -12,6 +12,66 @@ pub fn synthesize(
     fade_frames: usize,
     seed: u64,
 ) -> Result<Vec<f32>, String> {
+    synthesize_enveloped(profile, frames, fade_frames.min(frames), seed, |i, total, fade| {
+        let edge = i.min(total - 1 - i);
+        if fade == 0 {
+            1.0
+        } else {
+            ((edge as f64 / fade as f64).min(1.0) * PI / 2.0).sin()
+        }
+    })
+}
+
+/// Synthesize room tone spanning dialogue edges. The output covers
+/// `before_frames` under the preceding dialogue clip, the empty gap, then
+/// `after_frames` under the following dialogue clip. The equal-power
+/// (sin/cos) fade-in completes exactly at the gap start and the fade-out
+/// starts exactly at the gap end, so the tone masks the noise-floor step at
+/// both dialogue cuts. Dialogue audio itself is never modified by callers
+/// using this helper; the tone is additive underneath it.
+pub fn synthesize_span(
+    profile: &[f32],
+    before_frames: usize,
+    gap_frames: usize,
+    after_frames: usize,
+    fade_frames: usize,
+    seed: u64,
+) -> Result<Vec<f32>, String> {
+    let total = before_frames
+        .checked_add(gap_frames)
+        .and_then(|n| n.checked_add(after_frames))
+        .ok_or("Room-tone span overflow")?;
+    let fade_in = fade_frames.min(before_frames);
+    let fade_out = fade_frames.min(after_frames);
+    synthesize_enveloped(profile, total, fade_frames, seed, move |i, _, _| {
+        if i < before_frames {
+            if fade_in == 0 || i < before_frames - fade_in {
+                0.0
+            } else {
+                let p = (i - (before_frames - fade_in)) as f64 / fade_in as f64;
+                (p.min(1.0) * PI / 2.0).sin()
+            }
+        } else if i < before_frames + gap_frames {
+            1.0
+        } else {
+            let into_after = i - (before_frames + gap_frames);
+            if fade_out == 0 || into_after >= fade_out {
+                0.0
+            } else {
+                let p = into_after as f64 / fade_out as f64;
+                (p.min(1.0) * PI / 2.0).cos()
+            }
+        }
+    })
+}
+
+fn synthesize_enveloped(
+    profile: &[f32],
+    frames: usize,
+    fade_frames: usize,
+    seed: u64,
+    envelope: impl Fn(usize, usize, usize) -> f64,
+) -> Result<Vec<f32>, String> {
     const N: usize = 1024;
     if profile.len() < N
         || profile.len() > 192_000 * 10
@@ -85,14 +145,6 @@ pub fn synthesize(
     Ok(output
         .iter()
         .enumerate()
-        .map(|(i, &v)| {
-            let edge = i.min(frames - 1 - i);
-            let fade = if fade_frames == 0 {
-                1.0
-            } else {
-                ((edge as f64 / fade_frames as f64).min(1.0) * PI / 2.0).sin()
-            };
-            (v * rms / output_rms * fade) as f32
-        })
+        .map(|(i, &v)| (v * rms / output_rms * envelope(i, frames, fade_frames)) as f32)
         .collect())
 }

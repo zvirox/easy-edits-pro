@@ -275,6 +275,39 @@ fn prepare_room(
             return Err("At most 256 room-tone gaps can be filled per operation".into());
         }
         let count = frame_count(length)?;
+        let gap_end = pair[1].timeline_start;
+        if crossfade_ms > 0 {
+            // Dialogue-edge crossfade: tone extends under both adjoining clips
+            // with equal-power fades completing at the gap boundaries. Tone is
+            // placed on a dedicated track by the core command; dialogue audio
+            // itself is never rewritten.
+            let fade_frames = (crossfade_ms as usize * RATE as usize / 1000)
+                .min(frame_count(pair[0].duration)?)
+                .min(frame_count(pair[1].duration)?);
+            total_frames += count + 2 * fade_frames;
+            if total_frames > RATE as usize * 120 {
+                return Err(
+                    "Room-tone gaps exceed the total 120-second processing budget".into(),
+                );
+            }
+            let tone = room_tone::synthesize_span(
+                &profile,
+                fade_frames,
+                count,
+                fade_frames,
+                fade_frames,
+                start.0 as u64 + 1,
+            )?;
+            let span_start = Tick(start.0 - ticks(fade_frames).0);
+            let span_end = Tick(gap_end.0 + ticks(fade_frames).0);
+            inserts.push(saturn_core::audio_edit::RoomToneInsert {
+                start: span_start,
+                audio: edit.write(&tone, 1, Tick(span_end.0 - span_start.0))?,
+                gap_start: Some(start),
+                gap_end: Some(gap_end),
+            });
+            continue;
+        }
         total_frames += count;
         if total_frames > RATE as usize * 120 {
             return Err("Room-tone gaps exceed the total 120-second processing budget".into());
@@ -284,14 +317,22 @@ fn prepare_room(
         inserts.push(saturn_core::audio_edit::RoomToneInsert {
             start,
             audio: edit.write(&tone, 1, length)?,
+            gap_start: None,
+            gap_end: None,
         });
     }
     if inserts.is_empty() {
         return Err("No internal empty gaps meet min_gap_ms".into());
     }
+    let under_dialogue = inserts.iter().all(|insert| insert.gap_start.is_some());
     edit.telemetry = json!({"gaps": inserts.len(), "profile": "caller-selected speech-free source",
         "method": "random-phase synthesis from the measured noise spectrum",
-        "fadePolicy": "equal-power fades inside each gap; existing dialogue clips are not crossfaded or rewritten"});
+        "mode": if under_dialogue { "under_dialogue" } else { "exact_gap" },
+        "fadePolicy": if under_dialogue {
+            "equal-power tone fades span both dialogue edges on a dedicated room-tone track; dialogue clips are not rewritten"
+        } else {
+            "equal-power fades inside each gap; existing dialogue clips are not crossfaded or rewritten"
+        }});
     Ok(json!({"track_id": id, "inserts": inserts}))
 }
 

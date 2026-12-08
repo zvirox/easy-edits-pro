@@ -83,10 +83,15 @@ tone with the profile's AC RMS and spectral color. Silence/DC profiles fail.
 The tool inserts media into internal, empty gaps; it does not extend the track
 or overwrite dialogue. Maximum 256 gaps and 120 seconds total generated audio.
 
-**Current `crossfade_ms` behavior:** equal-power fade-in/out *inside* each gap,
-clamped to half its duration. This is not a crossfade with adjoining dialogue
-and does not remove discontinuities already present at dialogue cuts. Automatic
-speech-free profile selection and dialogue-edge crossfades remain follow-ups.
+**`crossfade_ms` behavior:** with `crossfade_ms > 0` (up to 5000 ms), tone is
+placed on a dedicated **Room tone** track by the core command. Each insert
+extends under both adjoining dialogue clips by up to the crossfade length
+(clamped to those clips' durations), with equal-power sin/cos fades that
+complete exactly at the gap boundaries, so the tone masks the noise-floor
+step at both dialogue cuts. Dialogue clips are never rewritten; one undo
+removes the tone track. With `crossfade_ms: 0`, the legacy exact-gap fill on
+the dialogue track itself is used, with full level throughout the gap.
+Automatic speech-free profile selection remains a follow-up.
 
 ## Duck music
 

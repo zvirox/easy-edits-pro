@@ -179,8 +179,34 @@ fn room_tone_and_duck_edits_roundtrip_and_reject_existing_automation() {
     .unwrap();
     engine.execute(edit.command.clone()).unwrap();
     edit.commit();
-    assert_eq!(engine.document().project.sequence.tracks[1].clips.len(), 3);
+    // Dialogue-edge crossfade: dialogue clips stay untouched (2 clips) and the
+    // extended tone lands on a dedicated room-tone track spanning the gap.
+    let sequence = &engine.document().project.sequence;
+    assert_eq!(sequence.tracks[1].clips.len(), 2);
+    let tone_track = sequence
+        .tracks
+        .iter()
+        .find(|track| track.name == "Room tone")
+        .expect("room-tone track");
+    assert_eq!(tone_track.clips.len(), 1);
+    let tone_clip = &tone_track.clips[0];
+    assert!(tone_clip.timeline_start.0 < tick(0.5).0, "tone must extend under the left dialogue edge");
+    assert!(
+        tone_clip.timeline_start.0 + tone_clip.duration.0 > tick(1.5).0,
+        "tone must extend under the right dialogue edge"
+    );
     history_roundtrip(&mut engine, &before, &path);
+    // Undo/redo restore is exercised by history_roundtrip (digest equality);
+    // the tone track must also survive save/reopen.
+    assert!(
+        engine
+            .document()
+            .project
+            .sequence
+            .tracks
+            .iter()
+            .any(|track| track.name == "Room tone")
+    );
     let before = snapshot_digest(engine.document()).unwrap();
     let args = json!({"dialogue_track_id": 2, "music_track_id": 3, "threshold_dbfs": -55.0});
     let mut edit = prepare(engine.document(), Some(&path), "duck", &args).unwrap();

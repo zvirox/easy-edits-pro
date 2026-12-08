@@ -146,6 +146,85 @@ impl EditorEngine {
                     if p.inserts.is_empty() || p.inserts.len() > 256 {
                         return Err(invalid("Room-tone inserts must contain 1..256 gaps"));
                     }
+                    if p.inserts.iter().any(|ins| ins.gap_start.is_some() != ins.gap_end.is_some()) {
+                        return Err(invalid(
+                            "Room-tone inserts must either all carry a gap range or none",
+                        ));
+                    }
+                    if p.inserts.iter().all(|ins| ins.gap_start.is_some()) {
+                        // Under-dialogue placement: extended tone clips sit on a
+                        // dedicated room-tone track and crossfade over the
+                        // dialogue edges; dialogue clips are never rewritten.
+                        let mut prepared: Vec<(Tick, Tick, crate::audio_edit::RenderedAudio)> =
+                            Vec::new();
+                        for insert in &p.inserts {
+                            let gap_start = insert.gap_start.expect("checked above");
+                            let gap_end = insert.gap_end.expect("checked above");
+                            let end = insert
+                                .start
+                                .checked_add(insert.audio.duration.0)
+                                .ok_or_else(|| invalid("Room-tone range overflow"))?;
+                            let track = &next.project.sequence.tracks[i];
+                            let left = track.clips.iter().find(|c| {
+                                c.timeline_start.checked_add(c.duration.0) == Some(gap_start)
+                            });
+                            let right = track
+                                .clips
+                                .iter()
+                                .find(|c| c.timeline_start == gap_end);
+                            let (left, right) = match (left, right) {
+                                (Some(left), Some(right)) => (left, right),
+                                _ => {
+                                    return Err(invalid(
+                                        "Room tone must cover an internal empty clip gap",
+                                    ))
+                                }
+                            };
+                            if insert.start.0 < left.timeline_start.0
+                                || insert.start.0 > gap_start.0
+                                || end.0 < gap_end.0
+                                || end.0 > right.timeline_start.0 + right.duration.0
+                                || insert.audio.duration.0 != end.0 - insert.start.0
+                            {
+                                return Err(invalid(
+                                    "Room-tone extensions must stay within the adjoining dialogue clips",
+                                ));
+                            }
+                            prepared.push((insert.start, insert.audio.duration, insert.audio.clone()));
+                        }
+                        prepared.sort_by_key(|(start, _, _)| start.0);
+                        if prepared.windows(2).any(|pair| {
+                            pair[0].0.0 + pair[0].1.0 > pair[1].0.0
+                        }) {
+                            return Err(invalid(
+                                "Room-tone inserts must not overlap each other",
+                            ));
+                        }
+                        let tone_track_id = next.project.next_id;
+                        next.project.next_id = tone_track_id
+                            .checked_add(1)
+                            .ok_or_else(|| invalid("Project id space exhausted"))?;
+                        let mut tone_track = next.project.sequence.tracks[i].clone();
+                        tone_track.id = tone_track_id;
+                        tone_track.name = "Room tone".into();
+                        tone_track.gain_db = 0.0;
+                        tone_track.pan = 0.0;
+                        tone_track.muted = false;
+                        tone_track.solo = false;
+                        tone_track.locked = false;
+                        tone_track.group_id = None;
+                        tone_track.automation = Default::default();
+                        tone_track.dsp_plugin_chain = Vec::new();
+                        tone_track.clips = Vec::new();
+                        tone_track.transitions = Vec::new();
+                        for (start, duration, audio) in prepared {
+                            let media = add_audio(&mut next, audio, "Room tone")?;
+                            tone_track.clips.push(audio_clip(media, start, duration));
+                        }
+                        next.project.sequence.tracks.push(tone_track);
+                        json!({"track_id": p.track_id, "tone_track_id": tone_track_id,
+                               "filled": true, "mode": "under_dialogue"})
+                    } else {
                     for insert in p.inserts {
                         let end = insert
                             .start
@@ -176,7 +255,8 @@ impl EditorEngine {
                     next.project.sequence.tracks[i]
                         .clips
                         .sort_by_key(|c| c.timeline_start);
-                    json!({"track_id": p.track_id, "filled": true})
+                    json!({"track_id": p.track_id, "filled": true, "mode": "gap"})
+                    }
                 }
                 "audio.sidechain_duck_envelope" => {
                     let p: DuckParams = parse_params(params)?;

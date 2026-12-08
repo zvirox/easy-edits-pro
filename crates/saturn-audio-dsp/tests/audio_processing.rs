@@ -118,3 +118,36 @@ fn room_tone_matches_noise_level_and_spectral_color_with_faded_edges() {
     assert!(synthesize(&vec![0.2; 1024], 1000, 0, 1).is_err());
     assert!(synthesize(&profile, 100, 51, 1).is_err());
 }
+
+#[test]
+fn room_tone_span_fades_complete_at_the_gap_boundaries() {
+    use saturn_audio_dsp::room_tone::synthesize_span;
+    let mut random = 998877_u64;
+    let profile: Vec<f32> = (0..48_000)
+        .map(|_| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            (random >> 11) as f64 / (1_u64 << 53) as f64 - 0.5
+        })
+        .map(|v| v as f32)
+        .collect();
+    // 100 ms under the left dialogue clip, 200 ms of gap, 100 ms under the
+    // right clip; fade completes exactly at the gap edges.
+    let (before, gap, after, fade) = (4800usize, 9600usize, 4800usize, 4800usize);
+    let tone = synthesize_span(&profile, before, gap, after, fade, 42).unwrap();
+    assert_eq!(tone.len(), before + gap + after);
+    let rms =
+        |x: &[f32]| (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt();
+    let gap_rms = rms(&tone[before + 1000..before + gap - 1000]);
+    // Mid-fade under dialogue sits near sin(pi/4)^... at the fade midpoint the
+    // equal-power gain is ~0.707 of full level.
+    let mid_fade = rms(&tone[before - 2900..before - 1900]);
+    assert!(mid_fade < gap_rms * 0.85 && mid_fade > gap_rms * 0.5, "{mid_fade} vs {gap_rms}");
+    // The very start of the tone (100 ms before the gap) fades in from zero.
+    assert!(rms(&tone[..200]) < gap_rms * 0.1);
+    // And it fades back out across the following dialogue head.
+    assert!(rms(&tone[tone.len() - 200..]) < gap_rms * 0.1);
+    let mid_out = rms(&tone[before + gap + 1900..before + gap + 2900]);
+    assert!(mid_out < gap_rms * 0.85 && mid_out > gap_rms * 0.5, "{mid_out} vs {gap_rms}");
+}
