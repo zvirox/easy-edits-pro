@@ -20,7 +20,7 @@ Easy Edits Pro (`v0.1.3-beta`) is a **beta** native Linux non-destructive video 
 
 The authoritative, checkbox-level list is [docs/AI_NATIVE_PLAN_CHECKLIST.md](docs/AI_NATIVE_PLAN_CHECKLIST.md). Phases 0–7, UI-P0..UI-P7, the locked Linear UI, AF0–AF9 and TS0–TS10 are complete. What remains, in queue order:
 
-1. **XP3 — headless runtime transports (next actionable).** Compile and stdio smoke are green on macOS/Windows (XP1 gate closed, run 48095057524); remaining work is runtime equivalence: migrate the 13 baselined Unix-specific files (UDS bridge → named pipes/loopback, `/dev/shm` sandbox), publish Tier 2 headless binaries as release artifacts, and re-enable `cargo test -p saturn-platform` on Windows.
+1. **XP3 — headless runtime transports (next actionable).** Compile, stdio/TCP smoke, and CI binary artifacts are green on macOS/Windows (XP1 gate closed, run 48099280402); remaining work is runtime equivalence: migrate the 13 baselined Unix-specific files (UDS bridge → named pipes/loopback, `/dev/shm` sandbox) and graduate CI artifacts to release packaging.
 3. **XP4 — desktop shells.** Verify Tauri 2 on macOS (WKWebView) then Windows (WebView2) with the locked Linear UI, raw media surfaces and signed installers.
 4. **XP1 gate — closed 2026-12-08.** Both Tier 2 jobs pass check + headless smoke (run 48095057524); the breakage catalog is [docs/audit/xp1-breakage-inventory.md](docs/audit/xp1-breakage-inventory.md). Compilation Tier 2 is proven; runtime support still gated on XP3/XP4.
 5. **TS-X — shared agent-contract crate.** Extract the product-agnostic `tasksheet/1` contract only when Audio Labs Pro or Screen Studio Pro becomes a second active consumer.

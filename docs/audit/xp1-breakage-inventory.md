@@ -28,8 +28,8 @@ green and add install proofs.
 
 | Runner | Run | Result | First root cause |
 |---|---|---|---|
-| macOS (`macos-latest`) | [48095057524](https://github.com/zvirox/easy-edits-pro/actions/runs/48095057524) | **PASS** (2026-12-08) | Previously `E0432: unresolved import wgpu::hal::vulkan` in `gpu_context.rs`; fixed by XP2 backend selection + cfg-gated DMA-BUF import. Job also builds and smokes `saturn-cli`/`saturn-mcp` |
-| Windows (`windows-latest`) | [48095057524](https://github.com/zvirox/easy-edits-pro/actions/runs/48095057524) | **PASS** (2026-12-08) | Fixed via explicit ONNX Runtime 1.22 provisioning (`ORT_LIB_LOCATION`), CI-local whisper binding generation, Unix-gated sandbox/UDS/worker stubs, and cfg(unix)-gating the upstream `starship-plugin` dependency. Job also builds and smokes `saturn-cli`/`saturn-mcp` |
+| macOS (`macos-latest`) | [48099280402](https://github.com/zvirox/easy-edits-pro/actions/runs/48099280402) | **PASS** (2026-12-08) | Previously `E0432: unresolved import wgpu::hal::vulkan` in `gpu_context.rs`; fixed by XP2 backend selection + cfg-gated DMA-BUF import. Job also builds, smoke-runs (MCP stdio initialize + control `/health`), and uploads headless binaries as artifacts |
+| Windows (`windows-latest`) | [48099280402](https://github.com/zvirox/easy-edits-pro/actions/runs/48099280402) | **PASS** (2026-12-08) | Fixed via explicit ONNX Runtime 1.22 provisioning (`ORT_LIB_LOCATION`), CI-local whisper binding generation, Unix-gated sandbox/UDS/worker stubs, and cfg(unix)-gating the upstream `starship-plugin` dependency. Job also builds, smoke-runs (MCP stdio initialize + control `/health`), and uploads headless binaries as artifacts |
 
 Earlier runs in this sequence exposed two setup issues that are now fixed in
 the workflow: a missing `pkg-config` on the Windows runner, and the GStreamer
@@ -47,9 +47,10 @@ MSI installing under `C:\Program Files\gstreamer\...` rather than
   with a CI-local config strip + libclang, and the remaining Unix-only code
   (plugin sandbox, UDS server, plugin worker, AF9 UDS tests, upstream
   `starship-plugin`) is cfg-gated with typed unsupported errors. Both Tier 2
-  jobs — check plus headless binary smoke — are green in run 48095057524.
-  Runtime GPU/plugin behaviour on Windows remains unproven until XP3 runtime
-  work and XP4.
+  jobs — check plus headless binary smoke (MCP stdio initialize, daemon
+  `/health`, artifact upload) — are green in run 48099280402. Runtime
+  GPU/plugin behaviour and UDS-equivalent transports on Windows remain
+  unproven until the XP3 runtime port and XP4.
 - The static inventory above remains the roadmap for the remaining Unix paths
   (UDS bridge, `/dev/shm` sandbox, XDG dirs, CLAP trust paths, VA-API).
 
