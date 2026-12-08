@@ -71,15 +71,17 @@ jobs:
           "ORT_PREFER_DYNAMIC_LINK=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       # whisper-rs-sys ships pre-generated bindings sized for glibc; on Windows
-      # they fail const-size assertions. Generate bindings locally instead
-      # (the repo .cargo/config.toml sets the opt-out without force, so this
-      # environment value wins).
+      # they fail const-size assertions. Its opt-out is presence-based
+      # (env::var(...).is_ok()), so no value override works: strip the line
+      # from the repo cargo config for this job only and generate bindings.
       - name: Provision libclang for whisper bindings
         shell: pwsh
         run: |
           choco install llvm --yes --no-progress
           "LIBCLANG_PATH=C:/Program Files/LLVM/bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "WHISPER_DONT_GENERATE_BINDINGS=0" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $cfg = ".cargo/config.toml"
+          (Get-Content $cfg) -notmatch "WHISPER_DONT_GENERATE_BINDINGS" | Set-Content $cfg
+          Get-Content $cfg
 
       - name: Check workspace
         shell: pwsh
