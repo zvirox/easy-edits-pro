@@ -37,6 +37,14 @@ jobs:
       - name: Check workspace
         run: cargo check --workspace --all-targets
 
+      # XP3 smoke: the headless agent surface must link and run, not just
+      # type-check. stdio MCP help exits without entering the serve loop.
+      - name: Build and smoke headless binaries
+        run: |
+          cargo build -p saturn-cli -p saturn-mcp
+          ./target/debug/saturn-cli commands > /dev/null
+          ./target/debug/saturn-mcp --help
+
   check-windows:
     name: cargo check (Windows)
     runs-on: windows-latest
@@ -86,3 +94,14 @@ jobs:
       - name: Check workspace
         shell: pwsh
         run: cargo check --workspace --all-targets
+
+      # XP3 smoke: the headless agent surface must link and run, not just
+      # type-check. stdio MCP help exits without entering the serve loop.
+      - name: Build and smoke headless binaries
+        shell: pwsh
+        run: |
+          cargo build -p saturn-cli -p saturn-mcp
+          & ./target/debug/saturn-cli.exe commands | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./target/debug/saturn-mcp.exe --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
