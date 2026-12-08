@@ -11,16 +11,26 @@
 //! typed error: an unavailable device or unsupported import is reported,
 //! never silently degraded.
 
+#[cfg(target_os = "linux")]
 use std::os::fd::OwnedFd;
 
+use saturn_platform::gpu::{GpuBackend, preferred_backend, supports_dmabuf_import};
 use thiserror::Error;
+#[cfg(target_os = "linux")]
 use wgpu::hal::vulkan::Api as VulkanApi;
+
+/// File-descriptor type carried by [`DmaBufDescriptor`]: a real owned fd on
+/// Linux, an opaque integer elsewhere (import is Linux-only; see XP2).
+#[cfg(target_os = "linux")]
+type DmaBufFd = OwnedFd;
+#[cfg(not(target_os = "linux"))]
+type DmaBufFd = i32;
 
 /// Typed failures of GPU context creation and texture import.
 #[derive(Debug, Error)]
 pub enum GpuContextError {
     /// No Vulkan adapter could be initialised on this system.
-    #[error("no Vulkan adapter available for the render engine: {0}")]
+    #[error("no suitable GPU adapter available for the render engine: {0}")]
     NoVulkanAdapter(String),
     /// `request_device` failed (driver, features or limits).
     #[error("wgpu device request failed: {0}")]
@@ -51,7 +61,7 @@ pub enum GpuContextError {
 #[derive(Debug)]
 pub struct DmaBufDescriptor {
     /// Owned file descriptor of the DMA-BUF (consumed by the driver).
-    pub fd: OwnedFd,
+    pub fd: DmaBufFd,
     /// Pixel width in texels.
     pub width: u32,
     /// Pixel height in texels.
@@ -84,8 +94,13 @@ impl GpuContext {
     /// it is still usable for compute, with [`Self::supports_dmabuf`] →
     /// `false` and `import_dmabuf` returning a typed error.
     pub fn new() -> Result<Self, GpuContextError> {
+        let backends = match preferred_backend() {
+            GpuBackend::Vulkan => wgpu::Backends::VULKAN,
+            GpuBackend::Metal => wgpu::Backends::METAL,
+            GpuBackend::Dx12 => wgpu::Backends::DX12,
+        };
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN,
+            backends,
             flags: wgpu::InstanceFlags::default(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
             backend_options: wgpu::BackendOptions::default(),
@@ -110,9 +125,10 @@ impl GpuContext {
             }
         };
         // Preferred request: with DMA-BUF external memory enabled.
-        let dmabuf_capable = adapter
-            .features()
-            .contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF);
+        let dmabuf_capable = supports_dmabuf_import()
+            && adapter
+                .features()
+                .contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF);
         let (device, queue) = if dmabuf_capable {
             match pollster::block_on(adapter.request_device(
                 &base_desc("saturn-render gpu context (dmabuf)", wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF),
@@ -329,6 +345,13 @@ impl GpuContext {
             view_formats: Vec::new(),
         };
 
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (fd, drm_modifier, stride, offset, &wgpu_desc, &hal_desc);
+            return Err(GpuContextError::DmaBufUnsupported);
+        }
+        #[cfg(target_os = "linux")]
+        {
         // SAFETY: the hal texture is created from this device's own Vulkan
         // device; the fd is a valid DMA-BUF matching the descriptor per the
         // caller's contract; extents, format, modifier, stride and offset
@@ -353,6 +376,7 @@ impl GpuContext {
                 wgpu::TextureUses::UNINITIALIZED,
             )
         })
+        }
     }
 }
 

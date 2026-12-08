@@ -11,6 +11,7 @@ gstreamer = "0.25.3"
 gstreamer-editing-services = { version = "0.25.4", features = ["v1_18"] }
 gstreamer-pbutils = "0.25.3"
 saturn-core = { path = "../saturn-core" }
+saturn-platform = { path = "../saturn-platform" }
 # Packet 4.1: the render parity path runs track DSP plugin chains through the
 # same sandboxed host the engine/preview path uses.
 saturn-audio-dsp = { path = "../saturn-audio-dsp" }

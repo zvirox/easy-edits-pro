@@ -1,0 +1,11 @@
+[package]
+name = "saturn-platform"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+description = "OS-specific platform abstractions for Easy Edits Pro (XP2)"
+
+# Intentionally dependency-free: platform resolution must be usable from every
+# crate without layering cycles, and every rule here is env/path arithmetic.
+
+[dependencies]

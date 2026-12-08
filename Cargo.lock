@@ -2921,6 +2921,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
+ "saturn-platform",
  "saturn-text",
  "serde",
  "serde_json",
@@ -2975,6 +2976,10 @@ dependencies = [
  "ureq 2.12.1",
  "whisper-rs",
 ]
+
+[[package]]
+name = "saturn-platform"
+version = "0.1.0"
 
 [[package]]
 name = "saturn-plugin-fixture"
@@ -3034,6 +3039,7 @@ dependencies = [
  "saturn-audio-dsp",
  "saturn-core",
  "saturn-perception",
+ "saturn-platform",
  "saturn-text",
  "serde",
  "serde_json",

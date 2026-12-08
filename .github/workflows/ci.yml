@@ -90,6 +90,11 @@ jobs:
       - name: Check SPDX licence headers
         run: node scripts/license-headers.mjs check
 
+      # XP2 confinement gate: new cfg(unix) / /dev/shm / XDG_RUNTIME_DIR code
+      # must land in crates/saturn-platform, not in engine crates.
+      - name: Check platform confinement
+        run: node scripts/check-platform.mjs
+
   python-cli-harness:
     runs-on: ubuntu-24.04
     # 15 minutes proved too tight when the apt mirror crawls: libges-1.0-dev

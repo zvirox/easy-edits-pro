@@ -60,19 +60,11 @@ pub fn previews_dir() -> Result<PathBuf, String> {
     let dir = if let Some(overridden) = std::env::var_os("SATURN_PREVIEWS_DIR") {
         PathBuf::from(overridden)
     } else {
-        match std::env::var_os("XDG_RUNTIME_DIR") {
-            Some(runtime_dir) => PathBuf::from(runtime_dir).join("easy-edits-pro"),
-            None => {
-                let home = std::env::var_os("HOME").ok_or_else(|| {
-                    "No XDG_RUNTIME_DIR or HOME: cannot resolve the previews directory".to_owned()
-                })?;
-                PathBuf::from(home)
-                    .join(".cache")
-                    .join("easy-edits-pro")
-                    .join("runtime")
-            }
-        }
-        .join("previews")
+        saturn_platform::dirs::platform_dirs()
+            .ok_or_else(|| {
+                "Cannot resolve the previews directory: no home directory".to_owned()
+            })?
+            .previews_dir()
     };
     std::fs::create_dir_all(&dir).map_err(|error| {
         format!(
@@ -80,13 +72,7 @@ pub fn previews_dir() -> Result<PathBuf, String> {
             dir.display()
         )
     })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(
-            |error| format!("Could not restrict the previews directory to 0700: {error}"),
-        )?;
-    }
+    saturn_platform::dirs::restrict_to_owner(&dir)?;
     prune_previews(&dir);
     Ok(dir)
 }

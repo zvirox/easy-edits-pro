@@ -53,19 +53,9 @@ impl std::fmt::Display for DspPathError {
 /// Returns the default scan roots plus any operator-opt-in
 /// `SATURN_PLUGIN_ROOT` entries.
 pub fn trusted_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-
-    if let Some(home) = std::env::var_os("HOME") {
-        roots.push(PathBuf::from(&home).join(".clap"));
-        let xdg = std::env::var("XDG_DATA_HOME").ok().filter(|s| !s.is_empty());
-        match xdg {
-            Some(xdg) => roots.push(PathBuf::from(xdg).join("clap")),
-            None => roots.push(PathBuf::from(home).join(".local/share/clap")),
-        }
-    }
-
-    roots.push(PathBuf::from("/usr/lib/clap"));
-    roots.push(PathBuf::from("/usr/local/lib/clap"));
+    // OS-specific scan roots live in saturn-platform (XP2); Linux values are
+    // unchanged from the historical list above in module docs.
+    let mut roots = saturn_platform::trusted_clap_dirs();
 
     if let Ok(extra) = std::env::var("SATURN_PLUGIN_ROOT") {
         for entry in extra.split(':') {
