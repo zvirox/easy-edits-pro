@@ -14,6 +14,7 @@ use saturn_core::{
 };
 
 mod server;
+#[cfg(unix)]
 pub mod starship_bridge;
 
 #[tokio::main]
