@@ -19,7 +19,7 @@ use saturn_core::{command_catalogue, ActorContext, CommandRequest, EditorEngine,
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "server_tests.rs"]
 mod server_tests;
 #[cfg(test)]

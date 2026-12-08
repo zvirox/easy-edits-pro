@@ -19,7 +19,68 @@ pub mod runner;
 pub mod server;
 pub mod session;
 pub mod sso;
+#[cfg(unix)]
 pub mod uds;
+#[cfg(not(unix))]
+pub mod uds {
+    //! Non-Unix stub (XP3): the UDS JSONL transport has no Windows named-pipe
+    //! implementation yet. Construction compiles; binding fails with a typed
+    //! unsupported error. The HTTP/WebSocket daemon APIs are unaffected.
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use saturn_commands::context::AppContext;
+
+    use crate::audit::SharedAuditLogger;
+    use crate::auth::AuthManager;
+    use crate::session::SessionManager;
+
+    pub struct UdsServer {
+        socket_path: PathBuf,
+        #[allow(dead_code)]
+        auth: Arc<AuthManager>,
+        #[allow(dead_code)]
+        sessions: Arc<SessionManager>,
+        #[allow(dead_code)]
+        audit: SharedAuditLogger,
+        #[allow(dead_code)]
+        app: Arc<AppContext>,
+        #[allow(dead_code)]
+        project_root: Option<PathBuf>,
+    }
+
+    impl UdsServer {
+        pub fn new(
+            socket_path: impl Into<PathBuf>,
+            auth: Arc<AuthManager>,
+            sessions: Arc<SessionManager>,
+            audit: SharedAuditLogger,
+            app: Arc<AppContext>,
+            project_root: Option<PathBuf>,
+        ) -> Self {
+            Self {
+                socket_path: socket_path.into(),
+                auth,
+                sessions,
+                audit,
+                app,
+                project_root,
+            }
+        }
+
+        pub async fn bind(&self) -> std::io::Result<std::convert::Infallible> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                format!(
+                    "UDS transport is unavailable on this OS (XP3 port pending): {}",
+                    self.socket_path.display()
+                ),
+            ))
+        }
+
+        pub async fn run(&self, _listener: std::convert::Infallible) {}
+    }
+}
 
 pub use audit::{AuditLogger, AuditRecord, compute_argument_hash};
 pub use auth::{AuthClaims, AuthError, AuthManager, Role};

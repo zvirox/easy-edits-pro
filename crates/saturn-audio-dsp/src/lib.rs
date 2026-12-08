@@ -19,7 +19,51 @@ pub mod phase_align;
 pub mod true_peak;
 pub mod ducking;
 pub mod room_tone;
+#[cfg(unix)]
 pub mod sandbox;
+#[cfg(not(unix))]
+pub mod sandbox {
+    //! Non-Unix stub (XP3): the sandboxed CLAP host needs UDS + shared-memory
+    //! rings, which are not ported yet. Every entry point fails with a typed
+    //! error instead of silently pretending plugins ran.
+    use saturn_core::project::DspPluginSlot;
+    use std::path::PathBuf;
+
+    use crate::errors::{DspError, DspResult};
+
+    const UNAVAILABLE: &str =
+        "plugin sandbox is unavailable on this OS (XP3 port pending)";
+
+    pub struct SandboxSession;
+
+    impl SandboxSession {
+        pub fn spawn(
+            _slots: &[DspPluginSlot],
+            _sample_rate: u32,
+            _channels: usize,
+        ) -> DspResult<SandboxSession> {
+            Err(DspError::Sandbox(UNAVAILABLE.into()))
+        }
+
+        pub fn process(&mut self, _block: &mut [f32]) -> DspResult<()> {
+            Err(DspError::Sandbox(UNAVAILABLE.into()))
+        }
+
+        pub fn worker_pid(&self) -> Option<u32> {
+            None
+        }
+
+        pub fn shutdown(self) {}
+    }
+
+    pub fn locate_worker_bin() -> DspResult<PathBuf> {
+        Err(DspError::Sandbox(UNAVAILABLE.into()))
+    }
+
+    pub fn worker_search_error_text(err: &DspError) -> String {
+        err.to_string()
+    }
+}
 pub mod shm_ring;
 pub mod trust;
 

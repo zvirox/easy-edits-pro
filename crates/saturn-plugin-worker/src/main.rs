@@ -24,7 +24,19 @@
 //! Diagnostics go to stderr only; stdout stays empty (the client never
 //! drains this process's standard output).
 
-use std::io::{BufRead, BufReader, Write};
+#[cfg(not(unix))]
+fn main() {
+    eprintln!("saturn-plugin-worker is unavailable on this OS (XP3 port pending)");
+    std::process::exit(1);
+}
+
+#[cfg(unix)]
+mod real {
+    #[allow(unused_imports)]
+    use super::*;
+
+    use std::io::{BufRead, BufReader, Write};
+
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
@@ -63,7 +75,7 @@ struct WorkerReply {
     slots: Option<usize>,
 }
 
-fn main() {
+pub fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Err(report) = run(&args) {
         eprintln!("saturn-plugin-worker: {report}");
@@ -241,4 +253,11 @@ fn reply_error(stream: &UnixStream, message: &str) -> Result<(), String> {
             slots: None,
         },
     )
+}
+
+}
+
+#[cfg(unix)]
+fn main() {
+    real::main();
 }

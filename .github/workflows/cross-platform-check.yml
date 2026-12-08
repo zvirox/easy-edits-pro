@@ -57,6 +57,19 @@ jobs:
           "$gstRoot/bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           Get-ChildItem -Path "$gstRoot/lib/pkgconfig" -Filter "*.pc" -ErrorAction SilentlyContinue | Select-Object -First 5 -ExpandProperty Name
 
+      # ort-sys (2.0.0-rc.10) cannot stage its DirectML payload on the runner;
+      # provision ONNX Runtime 1.22 explicitly and point ort-sys at it (XP3).
+      - name: Provision ONNX Runtime
+        shell: pwsh
+        run: |
+          $version = "1.22.0"
+          $zip = "onnxruntime-win-x64-$version.zip"
+          Invoke-WebRequest "https://github.com/microsoft/onnxruntime/releases/download/v$version/$zip" -OutFile $zip
+          Expand-Archive $zip -DestinationPath ort -Force
+          $ortRoot = (Resolve-Path "ort/onnxruntime-win-x64-$version").Path
+          "ORT_LIB_LOCATION=$ortRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "ORT_PREFER_DYNAMIC_LINK=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       - name: Check workspace
         shell: pwsh
         run: cargo check --workspace --all-targets

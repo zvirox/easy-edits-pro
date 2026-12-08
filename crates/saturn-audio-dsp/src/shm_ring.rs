@@ -57,6 +57,14 @@ impl ShmRings {
     /// Creates a fresh shm transport file with initialized headers. The
     /// file name embeds the creating pid plus a process-local counter and
     /// is created `0600`.
+    #[cfg(not(unix))]
+    pub fn create() -> DspResult<ShmRings> {
+        Err(DspError::ShmTransport(
+            "shared-memory plugin transport is unavailable on this OS (XP3 port pending)".into(),
+        ))
+    }
+
+    #[cfg(unix)]
     pub fn create() -> DspResult<ShmRings> {
         use std::os::unix::fs::OpenOptionsExt;
 
@@ -99,6 +107,14 @@ impl ShmRings {
 
     /// Opens an existing transport file (worker side): validates headers,
     /// rewrites nothing, unlinks nothing.
+    #[cfg(not(unix))]
+    pub fn open(_path: &Path) -> DspResult<ShmRings> {
+        Err(DspError::ShmTransport(
+            "shared-memory plugin transport is unavailable on this OS (XP3 port pending)".into(),
+        ))
+    }
+
+    #[cfg(unix)]
     pub fn open(path: &Path) -> DspResult<ShmRings> {
         let file = std::fs::OpenOptions::new()
             .read(true)
