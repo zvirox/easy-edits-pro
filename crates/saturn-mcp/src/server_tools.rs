@@ -14,13 +14,13 @@ fn schema(value: Value) -> Arc<serde_json::Map<String, Value>> {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct ToolSpec {
+pub(crate) struct ToolSpec {
     pub name: &'static str,
     pub tiers: &'static [Tier],
     pub profiles: &'static [&'static str],
 }
 
-pub(super) const TOOL_SPECS: &[ToolSpec] = &[
+pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
     ToolSpec { name: "tools.list_profiles", tiers: &[Tier::Read], profiles: &["core"] },
     ToolSpec { name: "tools.load_profile", tiers: &[Tier::Read], profiles: &["core"] },
     ToolSpec { name: "command_list", tiers: &[Tier::Read], profiles: &["core"] },
@@ -52,7 +52,7 @@ pub(super) const TOOL_SPECS: &[ToolSpec] = &[
     ToolSpec { name: "render_project", tiers: &[Tier::Edit, Tier::Filesystem], profiles: &["export"] },
 ];
 
-pub(super) fn tool_spec(name: &str) -> Option<&'static ToolSpec> {
+pub(crate) fn tool_spec(name: &str) -> Option<&'static ToolSpec> {
     let normalized = match name {
         "tools_list_profiles" => "tools.list_profiles",
         "tools_load_profile" => "tools.load_profile",

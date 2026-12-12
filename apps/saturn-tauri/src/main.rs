@@ -55,6 +55,14 @@ fn register_project_media(app: &AppHandle, document: &saturn_core::ProjectDocume
 }
 
 fn main() {
+    // Headless Starship MCP mode (task 17.36): JSON-RPC on stdout via the
+    // saturn-mcp stdio adapter; dispatched before any GUI/media boot.
+    if std::env::args().any(|arg| arg == "--mcp") {
+        let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
+        runtime.block_on(saturn_mcp::starship_stdio::run_stdio());
+        return;
+    }
+
     // Phase 0 proved that WebKit's DMA-BUF renderer is the difference between
     // a 59 fps editor and a 2 fps editor on Intel Iris Xe. It stays enabled by
     // default; EEP_DISABLE_DMABUF is the opt-in escape hatch.
