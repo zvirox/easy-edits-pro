@@ -13,9 +13,7 @@ use saturn_core::{
     },
 };
 
-mod server;
-#[cfg(unix)]
-pub mod starship_bridge;
+use saturn_mcp::server::EditorMcp;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -82,7 +80,7 @@ async fn main() -> Result<()> {
     }
 
     let server = if bridge {
-        server::EditorMcp::bridge_with_policy(policy)
+        EditorMcp::bridge_with_policy(policy)
     } else {
         let mut engine = EditorEngine::default();
         if let Some(path) = project_path {
@@ -93,7 +91,7 @@ async fn main() -> Result<()> {
                 ))
                 .context("failed to open the requested project")?;
         }
-        server::EditorMcp::new_with_policy(engine, policy)
+        EditorMcp::new_with_policy(engine, policy)
     };
 
     let service = server

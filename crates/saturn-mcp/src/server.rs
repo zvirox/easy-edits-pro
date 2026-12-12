@@ -29,7 +29,7 @@ mod server_delivery_tests;
 #[path = "server_cet_tests.rs"]
 mod server_cet_tests;
 #[path = "server_tools.rs"]
-mod server_tools;
+pub(crate) mod server_tools;
 #[path = "server_analysis.rs"]
 mod server_analysis;
 #[path = "server_render.rs"]
@@ -296,7 +296,7 @@ impl EditorMcp {
     }
 
 
-    async fn call(&self, request: CallToolRequestParams) -> Result<CallToolResult, ErrorData> {
+    pub(crate) async fn call(&self, request: CallToolRequestParams) -> Result<CallToolResult, ErrorData> {
         let arguments = Value::Object(request.arguments.unwrap_or_default());
         let tool_name = request.name.as_ref();
         if tool_name == "tools.list_profiles" || tool_name == "tools_list_profiles" {

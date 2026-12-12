@@ -24,6 +24,7 @@ gstreamer = "0.25.3"
 gstreamer-pbutils = "0.25.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 saturn-core = { path = "../../crates/saturn-core" }
+saturn-mcp = { path = "../../crates/saturn-mcp" }
 saturn-render = { path = "../../crates/saturn-render" }
 saturn-perception = { path = "../../crates/saturn-perception" }
 serde = { version = "1", features = ["derive"] }

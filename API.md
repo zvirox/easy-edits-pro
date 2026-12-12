@@ -81,15 +81,16 @@ Mounted in `crates/saturn-control/src/server.rs` and `crates/saturn-control/src/
    - `0600` socket accepting newline-delimited JSON (`DEFAULT_MAX_UDS_LINE_BYTES = 1 MiB`), authenticating via session bearer token and releasing locks / aborting pending work automatically on EOF disconnect.
 2. **Desktop Live MCP Bridge (`apps/saturn-tauri/src/mcp_bridge.rs`):**
    - Binds `saturn_core::local_control::mcp_socket_path()` (`0700` dir / `0600` socket), enforces `SessionPolicy` tiers (`Read`, `Edit`, `Destructive`, `Filesystem`) and active profiles, and shares project write-root containment (`SATURN_ALLOW_ANY_WRITE_TARGETS=1` only for test harnesses).
-3. **Starship Control Plugin Bridge (`crates/saturn-mcp/src/starship_bridge.rs`):**
-   - Publishes discovery metadata (`schema_version: "1.0"`, `app_id: "eep"`) to `$XDG_DATA_HOME/starship/plugins/eep.json`.
-   - Listens on `$XDG_RUNTIME_DIR/starship/bridges/eep.sock` with kernel `SO_PEERCRED` verification via `starship-plugin` SDK, exposing Tier 2 desktop-orchestrated tools including `eep.timeline.cut_interval`.
+3. **Starship Control stdio adapter (`crates/saturn-mcp/src/starship_stdio.rs`, via `easy-edits-pro --mcp`):**
+   - `easy-edits-pro --mcp` serves newline-delimited JSON-RPC 2.0 on stdout (diagnostics on stderr) with no GUI boot, translating Starship's `PluginTool` dialect (`starship/hello`, `parameters`/`riskTier`) onto the same `EditorMcp` dispatcher as §5. Backend order: the running desktop editor via the live bridge socket (item 2) first; when that socket is unreachable, a lazy headless `EditorEngine` (empty project) answers instead — always the engine's real result, never synthesized. Catalog tiers map to Starship risk tiers: Read → 1, Edit/Filesystem → 2, Destructive → 3.
+   - The manifest (`$XDG_DATA_HOME/starship/plugins/eep.json`, published by the GUI bridge) advertises `mcpCliArgs: ["--mcp"]`.
+   - `crates/saturn-mcp/src/starship_bridge.rs` remains a socket-bridge builder whose registered handlers are placeholders; it is not used by the `--mcp` stdio surface and its tool results must not be trusted as engine answers.
 
 ---
 
 ## 5. Model Context Protocol (`saturn-mcp`)
 
-Run via `saturn-mcp [--project <path> | --bridge] [--profile <name>] [--mode <autopilot|coedit|review|manual>] [--grant-tiers <tiers>]`:
+Run via `saturn-mcp [--project <path> | --bridge] [--profile <name>] [--mode <autopilot|coedit|review|manual>] [--grant-tiers <tiers>]`, or via the desktop binary `easy-edits-pro --mcp` (Starship stdio adapter, §4 item 3 — bridge backend with headless fallback):
 
 | Tool Group | Registered MCP Tools (`crates/saturn-mcp/src/server_tools.rs`) |
 | :--- | :--- |
