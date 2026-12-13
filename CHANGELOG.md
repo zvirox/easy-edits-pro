@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3-beta.7] - 2026-12-13
+
+### Added
+- **Live Starship Control Plugin Bridge (`starship-plugin`)**: Added live GUI Unix domain socket server (`eep.sock` + `$XDG_DATA_HOME/starship/plugins/eep.json`) with same-UID `peer_cred()` verification in `apps/saturn-tauri/src/starship_bridge.rs`, backed by the active `EditorEngine`, GStreamer `Discoverer`, and `saturn_render` (`eep.timeline.import_media`, `eep.timeline.cut_interval`, PCM-decoded `eep.timeline.auto_trim_silence`, `eep.export.render_video`, and real `ProjectDocument` checkpoints), alongside the headless `--mcp` stdio adapter.
+
+### Fixed
+- Replaced fabricated stub handlers in `crates/saturn-mcp/src/starship_bridge.rs` with real `EditorEngine` and `saturn_render` implementations.
+
 ## [0.1.3-beta.6] - 2026-11-26
 
 ### Fixed
