@@ -16,7 +16,7 @@ pub use project::{
     execute_command_with_state, execute_command_with_state_and_context, get_command_catalogue,
     register_write_grant,
 };
-mod media;
+pub(crate) mod media;
 pub use media::{
     import_media, media_detect_shots, media_semantic_index, prepare_video_preview,
     probe_media_for_update,

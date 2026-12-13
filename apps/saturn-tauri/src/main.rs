@@ -27,6 +27,8 @@ mod net;
 mod path_validation;
 mod preview_cache;
 mod recovery;
+#[cfg(unix)]
+mod starship_bridge;
 mod state;
 mod write_grants;
 
@@ -136,6 +138,8 @@ fn main() {
                 start_autosave(app.handle().clone(), state.clone());
                 #[cfg(unix)]
                 mcp_bridge::start(app.handle().clone(), state.clone());
+                #[cfg(unix)]
+                starship_bridge::start(app.handle().clone(), state.clone());
                 let app_handle = app.handle().clone();
                 state.1.add_listener(move |info| {
                     let _ = app_handle.emit("job_queue_updated", info);

@@ -1,6 +1,6 @@
 [package]
 name = "saturn-tauri"
-version = "0.1.3-beta.6"
+version = "0.1.3-beta.7"
 edition = "2024"
 build = "build.rs"
 license = "AGPL-3.0-or-later"
@@ -29,6 +29,7 @@ saturn-render = { path = "../../crates/saturn-render" }
 saturn-perception = { path = "../../crates/saturn-perception" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+starship-plugin = { git = "https://github.com/zvirox/starship-control", branch = "main" }
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
 thiserror = "2"

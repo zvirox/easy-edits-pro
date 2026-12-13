@@ -20,7 +20,7 @@ pub(super) fn generate_waveform_peaks(path: &Path) -> Option<Vec<u8>> {
     Some(peaks)
 }
 
-pub(super) fn probe_media_file(
+pub(crate) fn probe_media_file(
     discoverer: &Discoverer,
     path: &Path,
 ) -> (
@@ -83,7 +83,7 @@ pub(super) fn probe_media_file(
 
 /// Why a discovered-but-unplayable file must be reported to the user rather
 /// than silently imported. `None` when the file imported normally.
-pub(super) fn import_problem_reason(
+pub(crate) fn import_problem_reason(
     discovered: bool,
     kind: &MediaKind,
 ) -> Option<&'static str> {
