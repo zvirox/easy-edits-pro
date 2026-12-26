@@ -18,7 +18,10 @@ axum = { version = "0.7", features = ["ws", "json"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 anyhow = "1"
 parking_lot = "0.12"
-sha2 = "0.10"
+sha2 = { version = "0.10", features = ["oid"] }
+rsa = { version = "0.9", features = ["sha2", "pem"] }
+ureq = { version = "2", default-features = false, features = ["native-tls", "gzip"] }
+native-tls = "0.2"
 url = "2"
 chrono = { version = "0.4", features = ["serde"] }
 roxmltree = "0.20"

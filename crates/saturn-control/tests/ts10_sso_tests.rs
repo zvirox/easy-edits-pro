@@ -4,10 +4,13 @@
 //! Conformance integration test suite for TS10: Enterprise SSO & RBAC.
 
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::Body;
@@ -22,6 +25,9 @@ use saturn_commands::{
 use saturn_control::auth::Role;
 use saturn_control::server::{ControlServer, DaemonConfig};
 use saturn_control::sso::saml::create_test_saml_assertion;
+use saturn_control::sso::test_support::{
+    create_test_jwt, create_unsigned_test_jwt, test_idp_certificate, test_jwks,
+};
 use saturn_control::sso::{OidcConfig, SamlConfig, SsoConfig};
 use saturn_core::tasksheet::{compute_blake3_hex, compute_sha256_hex};
 use serde_json::{Value, json};
@@ -82,15 +88,82 @@ fn create_test_delivery_package_fixture(pkg_dir: &Path) {
     std::fs::write(pkg_dir.join("SHA256SUMS"), s256_content).expect("write SHA256SUMS");
 }
 
+struct JwksServer {
+    addr: std::net::SocketAddr,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl JwksServer {
+    fn start(body: String) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind JWKS test server");
+        listener.set_nonblocking(true).expect("nonblocking JWKS server");
+        let addr = listener.local_addr().expect("JWKS server address");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_for_thread = Arc::clone(&stop);
+        let handle = thread::spawn(move || {
+            while !stop_for_thread.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut request = [0u8; 2048];
+                        let _ = stream.read(&mut request);
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.flush();
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            addr,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}/jwks.json", self.addr)
+    }
+}
+
+impl Drop for JwksServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn signed_oidc_callback(claims: &Value) -> Value {
+    json!({ "id_token": create_test_jwt(claims) })
+}
+
 struct SsoHarness {
     server: Arc<ControlServer>,
     router: Router,
     _temp_dir: TempDir,
     audit_path: PathBuf,
+    _jwks_server: JwksServer,
 }
 
 impl SsoHarness {
-    async fn new(sso_config: SsoConfig) -> Self {
+    async fn new(mut sso_config: SsoConfig) -> Self {
+        let jwks_server = JwksServer::start(test_jwks().to_string());
+        if let Some(oidc) = sso_config.oidc.as_mut() {
+            oidc.jwks_url = jwks_server.url();
+        }
+        if let Some(saml) = sso_config.saml.as_mut() {
+            saml.idp_certificate = test_idp_certificate();
+        }
         let dir = tempfile::tempdir().expect("create temp dir");
         let audit_path = dir.path().join("audit.jsonl");
         let project_root = dir.path().join("projects");
@@ -123,6 +196,7 @@ impl SsoHarness {
             router,
             _temp_dir: dir,
             audit_path,
+            _jwks_server: jwks_server,
         }
     }
 
@@ -190,7 +264,7 @@ fn default_test_sso_config() -> SsoConfig {
         saml: Some(SamlConfig::new(
             "https://saml.idp.com",
             "https://saml.idp.com/sso",
-            "MIIDVzCCAj+gAwIBAgIJAPk12345...",
+            test_idp_certificate(),
             "saturn-control",
         )),
         group_mappings: None,
@@ -198,7 +272,7 @@ fn default_test_sso_config() -> SsoConfig {
 }
 
 #[tokio::test]
-async fn test_01_oidc_login_and_callback_flow_with_simulated_claims() {
+async fn test_01_oidc_login_and_callback_flow_with_signed_id_token() {
     let harness = SsoHarness::new(default_test_sso_config()).await;
 
     // 1. Initiate OIDC Login
@@ -224,7 +298,7 @@ async fn test_01_oidc_login_and_callback_flow_with_simulated_claims() {
         "groups": ["video-approvers"]
     });
     let callback_payload = json!({
-        "claims": claims,
+        "id_token": create_test_jwt(&claims),
         "state": body["state"].as_str().unwrap()
     });
     let (status, callback_res) = harness.post("/auth/sso/oidc/callback", callback_payload, None).await;
@@ -257,7 +331,7 @@ async fn test_02_oidc_claims_validation_error_cases() {
         "aud": "saturn-control",
         "exp": now - 300,
     });
-    let (status, res) = harness.post("/auth/sso/oidc/callback", json!({ "claims": expired_claims }), None).await;
+    let (status, res) = harness.post("/auth/sso/oidc/callback", signed_oidc_callback(&expired_claims), None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(res["code"], "TokenExpired");
 
@@ -268,7 +342,7 @@ async fn test_02_oidc_claims_validation_error_cases() {
         "aud": "saturn-control",
         "exp": now + 3600,
     });
-    let (status, res) = harness.post("/auth/sso/oidc/callback", json!({ "claims": bad_iss_claims }), None).await;
+    let (status, res) = harness.post("/auth/sso/oidc/callback", signed_oidc_callback(&bad_iss_claims), None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(res["code"], "InvalidIssuer");
 
@@ -279,7 +353,7 @@ async fn test_02_oidc_claims_validation_error_cases() {
         "aud": "unrelated-client-id",
         "exp": now + 3600,
     });
-    let (status, res) = harness.post("/auth/sso/oidc/callback", json!({ "claims": bad_aud_claims }), None).await;
+    let (status, res) = harness.post("/auth/sso/oidc/callback", signed_oidc_callback(&bad_aud_claims), None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(res["code"], "InvalidAudience");
 
@@ -289,7 +363,7 @@ async fn test_02_oidc_claims_validation_error_cases() {
         "aud": "saturn-control",
         "exp": now + 3600,
     });
-    let (status, res) = harness.post("/auth/sso/oidc/callback", json!({ "claims": missing_sub_claims }), None).await;
+    let (status, res) = harness.post("/auth/sso/oidc/callback", signed_oidc_callback(&missing_sub_claims), None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(res["code"], "MissingSubject");
 
@@ -301,7 +375,7 @@ async fn test_02_oidc_claims_validation_error_cases() {
         "exp": now + 7200,
         "nbf": now + 3600,
     });
-    let (status, res) = harness.post("/auth/sso/oidc/callback", json!({ "claims": future_nbf_claims }), None).await;
+    let (status, res) = harness.post("/auth/sso/oidc/callback", signed_oidc_callback(&future_nbf_claims), None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(res["code"], "InvalidToken");
 
@@ -313,7 +387,7 @@ async fn test_02_oidc_claims_validation_error_cases() {
         "exp": now + 7200,
         "iat": now + 3600,
     });
-    let (status, res) = harness.post("/auth/sso/oidc/callback", json!({ "claims": future_iat_claims }), None).await;
+    let (status, res) = harness.post("/auth/sso/oidc/callback", signed_oidc_callback(&future_iat_claims), None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(res["code"], "InvalidToken");
 }
@@ -401,7 +475,14 @@ async fn test_04_saml_error_cases_and_expired_assertions() {
     assert_eq!(res["code"], "SamlAssertionExpired");
 
     // 3. Missing Subject NameID
-    let missing_nameid_xml = r#"<saml2:Assertion xmlns:saml2="urn:oasis:names:tc:SAML:2.0:assertion"><saml2:Issuer>https://saml.idp.com</saml2:Issuer><saml2:Conditions NotOnOrAfter="2099-01-01T00:00:00Z"><saml2:AudienceRestriction><saml2:Audience>saturn-control</saml2:Audience></saml2:AudienceRestriction></saml2:Conditions></saml2:Assertion>"#;
+    let missing_nameid_xml = create_test_saml_assertion(
+        "",
+        "Approver",
+        "2020-01-01T00:00:00Z",
+        "2099-01-01T00:00:00Z",
+        "https://saml.idp.com",
+        "saturn-control",
+    );
     let missing_sub_b64 = STANDARD.encode(missing_nameid_xml.as_bytes());
     let (status, res) = harness
         .post("/auth/sso/saml/callback", json!({ "saml_response": missing_sub_b64 }), None)
@@ -455,7 +536,7 @@ async fn test_05_idp_group_mapping_okta_azure_keycloak() {
         "exp": now + 3600,
         "groups": ["video-approvers"]
     });
-    let (status, res) = harness.post("/auth/sso/oidc/callback", json!({ "claims": okta_claims }), None).await;
+    let (status, res) = harness.post("/auth/sso/oidc/callback", signed_oidc_callback(&okta_claims), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(res["role"], "Approver");
 
@@ -467,7 +548,7 @@ async fn test_05_idp_group_mapping_okta_azure_keycloak() {
         "exp": now + 3600,
         "roles": ["Approver"]
     });
-    let (status, res) = harness.post("/auth/sso/oidc/callback", json!({ "claims": azure_claims }), None).await;
+    let (status, res) = harness.post("/auth/sso/oidc/callback", signed_oidc_callback(&azure_claims), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(res["role"], "Approver");
 
@@ -479,7 +560,7 @@ async fn test_05_idp_group_mapping_okta_azure_keycloak() {
         "exp": now + 3600,
         "realm_access": { "roles": ["approver"] }
     });
-    let (status, res) = harness.post("/auth/sso/oidc/callback", json!({ "claims": kc_claims }), None).await;
+    let (status, res) = harness.post("/auth/sso/oidc/callback", signed_oidc_callback(&kc_claims), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(res["role"], "Approver");
 
@@ -491,7 +572,7 @@ async fn test_05_idp_group_mapping_okta_azure_keycloak() {
         "exp": now + 3600,
         "groups": ["video-requesters"]
     });
-    let (status, res) = harness.post("/auth/sso/oidc/callback", json!({ "claims": okta_req_claims }), None).await;
+    let (status, res) = harness.post("/auth/sso/oidc/callback", signed_oidc_callback(&okta_req_claims), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(res["role"], "Requester");
 
@@ -503,7 +584,7 @@ async fn test_05_idp_group_mapping_okta_azure_keycloak() {
         "exp": now + 3600,
         "groups": ["admins"]
     });
-    let (status, res) = harness.post("/auth/sso/oidc/callback", json!({ "claims": admin_claims }), None).await;
+    let (status, res) = harness.post("/auth/sso/oidc/callback", signed_oidc_callback(&admin_claims), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(res["role"], "Admin");
 }
@@ -676,17 +757,16 @@ async fn test_09_audit_jsonl_credential_and_secret_redaction() {
     let now = now_secs();
 
     // Post with client_secret and sensitive tokens
-    let sensitive_oidc = json!({
-        "claims": {
-            "sub": "secret_user",
-            "iss": "https://idp.example.com",
-            "aud": "saturn-control",
-            "exp": now + 3600,
-            "client_secret": "raw-secret-12345",
-            "access_token": "raw-access-token-9999",
-            "password": "super-secret-password",
-        }
+    let sensitive_claims = json!({
+        "sub": "secret_user",
+        "iss": "https://idp.example.com",
+        "aud": "saturn-control",
+        "exp": now + 3600,
+        "client_secret": "raw-secret-12345",
+        "access_token": "raw-access-token-9999",
+        "password": "super-secret-password",
     });
+    let sensitive_oidc = signed_oidc_callback(&sensitive_claims);
     harness.post("/auth/sso/oidc/callback", sensitive_oidc, None).await;
 
     // Read audit.jsonl lines
@@ -749,4 +829,35 @@ async fn test_10_sso_status_and_roles_inspection_endpoints() {
     assert_eq!(roles_res["permissions"]["can_approve_delivery"], true);
     assert_eq!(roles_res["permissions"]["can_submit_jobs"], true);
     assert_eq!(roles_res["available_roles"].as_array().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn test_11_oidc_callback_rejects_unsigned_and_claims_only_forgeries() {
+    let harness = SsoHarness::new(default_test_sso_config()).await;
+    let now = now_secs();
+    let claims = json!({
+        "sub": "forged_admin",
+        "iss": "https://idp.example.com",
+        "aud": "saturn-control",
+        "exp": now + 3600,
+        "groups": ["admins"],
+    });
+
+    // Old claims-only path is gone.
+    let (status, res) = harness
+        .post("/auth/sso/oidc/callback", json!({ "claims": claims }), None)
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(res["code"], "InvalidToken");
+
+    // A hand-built token with a fake signature is rejected before role mapping.
+    let (status, res) = harness
+        .post(
+            "/auth/sso/oidc/callback",
+            json!({ "id_token": create_unsigned_test_jwt(&claims) }),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(res["code"], "InvalidToken");
 }

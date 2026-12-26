@@ -25,3 +25,12 @@ export async function grantWrite(path: string): Promise<void> {
     console.error("register_write_grant failed:", error);
   }
 }
+
+/** Grant one native Open-dialog pick for the session's read commands. */
+export async function grantRead(path: string): Promise<void> {
+  try {
+    await invoke("register_read_grant", { path });
+  } catch (error) {
+    console.error("register_read_grant failed:", error);
+  }
+}

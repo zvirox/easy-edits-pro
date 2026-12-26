@@ -4455,7 +4455,6 @@ dependencies = [
  "saturn-render",
  "serde",
  "serde_json",
- "starship-plugin",
  "tokio",
 ]
 
@@ -4518,6 +4517,7 @@ dependencies = [
  "saturn-core",
  "saturn-mcp",
  "saturn-perception",
+ "saturn-platform",
  "saturn-render",
  "serde",
  "serde_json",

@@ -118,6 +118,7 @@ pub fn execute_command_with_state_and_context(
         "file.open" | "project.new" | "file.close" | "file.closeProject"
     ) {
         app.state::<WriteGrants>().clear();
+        app.state::<ReadGrants>().clear();
     }
     let result = {
         // catch_unwind inside the lock scope: a panicking command used to

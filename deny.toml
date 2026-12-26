@@ -52,7 +52,7 @@ allow = [
     # webpki-root-certs 1.0.11: the bundled root-certificate *data* set
     "CDLA-Permissive-2.0",
 ]
-# First-party crates only (15 workspace members; source headers and manifests
+# First-party crates only (16 workspace members across both workspaces; source headers and manifests
 # both AGPL-3.0-or-later since the AF0 metadata correction). The negative
 # control in scripts/check-licence-policy.mjs proves a third-party GPL-only
 # crate fails this policy while these exceptions keep the workspace green.
@@ -64,6 +64,7 @@ exceptions = [
     { name = "saturn-graphics", allow = ["AGPL-3.0-or-later"] },
     { name = "saturn-mcp", allow = ["AGPL-3.0-or-later"] },
     { name = "saturn-perception", allow = ["AGPL-3.0-or-later"] },
+    { name = "saturn-platform", allow = ["AGPL-3.0-or-later"] },
     { name = "saturn-plugin-fixture", allow = ["AGPL-3.0-or-later"] },
     { name = "saturn-plugin-worker", allow = ["AGPL-3.0-or-later"] },
     { name = "saturn-project", allow = ["AGPL-3.0-or-later"] },

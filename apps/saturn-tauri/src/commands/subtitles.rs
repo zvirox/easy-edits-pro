@@ -33,23 +33,25 @@ pub async fn export_subtitles_file(
     path: String,
     format: String,
 ) -> Result<(), String> {
-    let engine = state
-        .0
-        .lock()
-        .map_err(|_| "Editor state is unavailable".to_string())?;
-    // Cues come from the default (first) caption track (schema v13).
-    let subtitles = engine
-        .document()
-        .project
-        .sequence
-        .caption_tracks
-        .first()
-        .map(|track| &track.cues[..])
-        .unwrap_or(&[]);
-    let text = if format.eq_ignore_ascii_case("vtt") || path.ends_with(".vtt") {
-        saturn_core::subtitles::export_vtt(subtitles)
-    } else {
-        saturn_core::subtitles::export_srt(subtitles)
+    let text = {
+        let engine = state
+            .0
+            .lock()
+            .map_err(|_| "Editor state is unavailable".to_string())?;
+        // Cues come from the default (first) caption track (schema v13).
+        let subtitles = engine
+            .document()
+            .project
+            .sequence
+            .caption_tracks
+            .first()
+            .map(|track| &track.cues[..])
+            .unwrap_or(&[]);
+        if format.eq_ignore_ascii_case("vtt") || path.ends_with(".vtt") {
+            saturn_core::subtitles::export_vtt(subtitles)
+        } else {
+            saturn_core::subtitles::export_srt(subtitles)
+        }
     };
     let project_dir = crate::commands::current_project_dir(&state);
     let validated_path = enforce_write_target(&app, &path, project_dir.as_deref())

@@ -74,9 +74,9 @@ pub async fn start_export(
     let res = tauri::async_runtime::spawn_blocking(move || rx.recv())
         .await
         .map_err(|error| format!("Render job channel error: {error}"))?
-        .map_err(|error| format!("Render failed: {error}"))?;
+        .map_err(|error| format!("Render job channel error: {error}"))?;
 
-    let _ = res;
+    res?;
     Ok(())
 }
 

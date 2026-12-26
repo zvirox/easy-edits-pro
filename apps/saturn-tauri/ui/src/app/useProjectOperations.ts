@@ -11,7 +11,7 @@ import {
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { confirm, open, save } from "@tauri-apps/plugin-dialog";
-import { grantWrite } from "./writeGrants.ts";
+import { grantRead, grantWrite } from "./writeGrants.ts";
 import { assertProjectSetup } from "./projectSetupRules.ts";
 import type {
   EditorWorkspace,
@@ -432,7 +432,6 @@ export function useProjectOperations({
     },
     [interopFormat, setNotice]
   );
-
   const handleImportTimelineInterop = useCallback(async () => {
     const selected = await open({
       title: "Import Timeline File",
@@ -445,6 +444,7 @@ export function useProjectOperations({
     if (!selected || typeof selected !== "string") return;
     setIsInteropBusy(true);
     try {
+      await grantRead(selected);
       await invoke("import_timeline_interop", {
         format: interopFormat,
         content: null,
@@ -656,6 +656,7 @@ export function useProjectOperations({
             filters,
           });
           if (typeof selectedPath !== "string") return;
+          await grantRead(selectedPath);
           const content = await invoke<string>("read_text_file", { path: selectedPath });
           const stem =
             selectedPath.split(/[/\\]/).pop()?.replace(/\.[^.]+$/, "") || "Imported";

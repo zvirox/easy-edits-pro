@@ -152,6 +152,11 @@ fn check_bridge_tool(method: &str, policy: &SessionPolicy) -> Result<(), String>
         "session.stop" | "session.status" => (&[Read], &["core"]),
         "session.resume" => (&[Edit], &["core"]),
         "history.undo_change" => (&[Edit], &["core"]),
+        "command_list" | "command_run" | "command_batch" => (&[Read], &["core"]),
+        "doc_inspect" | "sequence_inspect" | "media_search" | "media_preview" => {
+            (&[Read], &["core"])
+        }
+        "vision_extract_frame_sheet" => (&[Read, Filesystem], &["core"]),
         "color_read_scopes" => (&[Read], &["colour", "review"]),
         "color_match_shot_to_reference" => (&[Edit], &["colour"]),
         "audio_read_telemetry" => (&[Read], &["audio", "review"]),
@@ -165,7 +170,11 @@ fn check_bridge_tool(method: &str, policy: &SessionPolicy) -> Result<(), String>
         "render_project" | "render_start" => (&[Edit, Filesystem], &["export"]),
         "render_status" => (&[Read], &["export"]),
         "render_cancel" => (&[Edit], &["export", "review"]),
-        _ => return Ok(()),
+        _ => {
+            return Err(format!(
+                "Tool '{method}' is not allowed by the session policy"
+            ));
+        }
     };
     policy.check_tool(method, tiers, profiles).map_err(|e| e.to_string())
 }

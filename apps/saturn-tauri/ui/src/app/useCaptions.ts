@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type { CaptionStyle, CaptionTrack, ProjectDocument, SubtitleItem } from "./projectTypes";
 import { resolveCaptionTrackId } from "./captions";
-import { grantWrite } from "./writeGrants.ts";
+import { grantRead, grantWrite } from "./writeGrants.ts";
 import { PANEL_OPEN_EVENT } from "../features/dock/panelEvents";
 import { TICKS_PER_SECOND } from "../utils/formatters.ts";
 
@@ -351,6 +351,7 @@ export function useCaptions({
     const selected = await open({ multiple: false, filters: SRT_VTT_FILTERS });
     if (typeof selected !== "string" || !selected) return;
     try {
+      await grantRead(selected);
       const content = await invoke<string>("read_text_file", { path: selected });
       const result = await runCommand<{ imported: number }>("caption.import", { content });
       await refreshProject();

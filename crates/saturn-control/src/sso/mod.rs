@@ -3,9 +3,13 @@
 // Also available under the EEP commercial licence — see LICENSING.md
 //! Enterprise Single Sign-On (SSO) subsystem supporting OIDC and SAML 2.0.
 
+mod crypto;
 pub mod oidc;
 pub mod rbac;
 pub mod saml;
+#[doc(hidden)]
+pub mod test_support;
+mod xmlsig;
 
 use std::collections::HashMap;
 use std::sync::Arc;

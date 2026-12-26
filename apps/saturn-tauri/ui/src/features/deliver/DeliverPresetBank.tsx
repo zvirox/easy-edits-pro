@@ -7,7 +7,7 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { InteriorButton } from "../../components/interior/interior-button";
 import { Icon } from "../../components/Icon";
 import { runCommand } from "../../app/ProjectProvider";
-import { grantWrite } from "../../app/writeGrants.ts";
+import { grantRead, grantWrite } from "../../app/writeGrants.ts";
 import type { ProjectDocument } from "../../app/projectTypes";
 
 export interface EngineExportSettings {
@@ -209,11 +209,13 @@ export function DeliverPresetBank({
     })
       .then((path) => {
         if (typeof path !== "string" || !path) return;
-        return invoke<string>("read_text_file", { path }).then((content) =>
-          runCommand<{ imported: number }>("export.presets.import", {
-            presets: JSON.parse(content),
-          }),
-        );
+        return grantRead(path)
+          .then(() => invoke<string>("read_text_file", { path }))
+          .then((content) =>
+            runCommand<{ imported: number }>("export.presets.import", {
+              presets: JSON.parse(content),
+            }),
+          );
       })
       .then((result) => {
         if (!result) return;

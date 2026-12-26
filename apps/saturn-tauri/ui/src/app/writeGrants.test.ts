@@ -68,6 +68,49 @@ test("every dialog-driven write flow grants its destination before the driving c
   }
 });
 
+test("every dialog-driven read flow grants its picked file before the driving command", () => {
+  const wirings: Array<[string, string, string]> = [
+    ["./useCaptions.ts", "await grantRead(selected);", 'invoke<string>("read_text_file"'],
+    ["./useMarkers.ts", "await grantRead(path);", 'invoke<string>("read_markers_file"'],
+    [
+      "./useInspectorOperations.ts",
+      "await grantRead(selected);",
+      'invoke<SubtitleItem[]>("import_subtitles_file"',
+    ],
+    [
+      "./useProjectOperations.ts",
+      "await grantRead(selected);",
+      'invoke("import_timeline_interop"',
+    ],
+    [
+      "./useProjectOperations.ts",
+      "await grantRead(selectedPath);",
+      'invoke<string>("read_text_file", { path: selectedPath }',
+    ],
+    [
+      "../features/deliver/DeliverPresetBank.tsx",
+      "grantRead(path)",
+      'invoke<string>("read_text_file", { path }',
+    ],
+  ];
+  for (const [file, grant, command] of wirings) {
+    const source = read(file);
+    assert.ok(
+      source.includes('from "./writeGrants.ts"') ||
+        source.includes('from "../../app/writeGrants.ts"'),
+      `${file} must import grantRead from writeGrants`,
+    );
+    const grantIndex = source.indexOf(grant);
+    const commandIndex = source.indexOf(command);
+    assert.ok(grantIndex >= 0, `${file}: grant call ${grant}`);
+    assert.ok(commandIndex >= 0, `${file}: driven command ${command}`);
+    assert.ok(
+      grantIndex < commandIndex,
+      `${file}: grantRead must run before the driving command (${grant} vs ${command})`,
+    );
+  }
+});
+
 test("the welcome first-run save grants after the project lifecycle command", () => {
   // v0.1.2-alpha.1 regression: the welcome new-project flow minted its
   // dialog grant BEFORE `project.new`, which clears session write grants

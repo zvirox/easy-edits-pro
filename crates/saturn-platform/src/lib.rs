@@ -12,7 +12,9 @@
 pub mod dirs;
 pub mod gpu;
 pub mod ipc;
+pub mod reveal;
 
 pub use dirs::{PlatformDirs, platform_dirs, trusted_clap_dirs};
 pub use gpu::{GpuBackend, preferred_backend, supports_dmabuf_import};
 pub use ipc::{IpcEndpoint, ipc_endpoint};
+pub use reveal::open_in_file_manager;

@@ -40,7 +40,7 @@ pub use media_server::{
     register_allowed_media_path, set_app_cache_dir, set_app_data_dir, start_media_server,
 };
 pub use path_validation::{
-    validate_dir_path, validate_read_path, validate_write_path, PathValidationError,
+    register_read_grant, validate_read_path, PathValidationError, ReadGrants,
 };
 pub use write_grants::{
     enforce_write_target, engine_write_target_param, normalize_target, WriteGrants,
@@ -74,10 +74,12 @@ fn main() {
 
     let state = AppState::default();
     let grants = WriteGrants::default();
+    let read_grants = ReadGrants::default();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(state.clone())
         .manage(grants)
+        .manage(read_grants)
         .manage(commands::ExportJobRegistry::default())
         .setup({
             let state = state.clone();
@@ -150,6 +152,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             execute_command,
             register_write_grant,
+            register_read_grant,
             gpu_detect::glass_environment,
             gpu_detect::save_glass_report,
             prepare_video_preview,

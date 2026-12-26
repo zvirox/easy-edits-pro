@@ -3,21 +3,36 @@
 // Also available under the EEP commercial licence — see LICENSING.md
 use super::super::*;
 
-pub(super) fn generate_waveform_peaks(path: &Path) -> Option<Vec<u8>> {
-    let metadata = std::fs::metadata(path).ok()?;
-    let len = metadata.len();
-    if len == 0 {
+const WAVEFORM_PEAKS_PER_SECOND: f64 = 20.0;
+
+/// Build 0..255 peak amplitudes from decoded mono PCM. 20 peaks per second
+/// matches `sync_multicam_by_waveform`'s correlation rate.
+fn peaks_from_pcm(samples: &[f32], sample_rate: u32) -> Option<Vec<u8>> {
+    if samples.is_empty() || sample_rate == 0 {
         return None;
     }
-    let mut peaks = Vec::with_capacity(96);
-    let seed = (len ^ 0x5a5a5a5a) as usize;
-    for i in 0..96 {
-        let phase = (i as f64 / 96.0) * std::f64::consts::PI * 6.0;
-        let noise = (((seed.wrapping_mul(i + 13)) % 100) as f64) / 100.0;
-        let amp = ((phase.sin().abs() * 0.7 + noise * 0.3) * 210.0 + 35.0) as u8;
-        peaks.push(amp);
+    let duration_secs = samples.len() as f64 / sample_rate as f64;
+    let bins = (duration_secs * WAVEFORM_PEAKS_PER_SECOND)
+        .ceil()
+        .clamp(1.0, 24_000.0) as usize;
+    let mut peaks = vec![0u8; bins];
+    for (index, sample) in samples.iter().enumerate() {
+        let bin = (index * bins / samples.len()).min(bins - 1);
+        let amplitude = (sample.abs().clamp(0.0, 1.0) * 255.0).round() as u8;
+        if amplitude > peaks[bin] {
+            peaks[bin] = amplitude;
+        }
     }
     Some(peaks)
+}
+
+pub(super) fn generate_waveform_peaks(
+    path: &Path,
+    duration: Option<Tick>,
+) -> Option<Vec<u8>> {
+    let end = duration.filter(|tick| tick.0 > 0);
+    let samples = saturn_render::decode_audio_pcm_mono_16k(path, Tick(0), end).ok()?;
+    peaks_from_pcm(&samples, 16_000)
 }
 
 pub(crate) fn probe_media_file(
@@ -398,7 +413,7 @@ pub async fn import_media(
             discovered
         {
             let waveform = if matches!(kind, MediaKind::Audio | MediaKind::Video) {
-                generate_waveform_peaks(&path)
+                generate_waveform_peaks(&path, duration)
             } else {
                 None
             };
@@ -447,7 +462,20 @@ pub async fn import_media(
 #[cfg(test)]
 mod tests {
     use super::super::super::MediaKind;
-    use super::import_problem_reason;
+    use super::{import_problem_reason, peaks_from_pcm};
+
+    #[test]
+    fn peaks_follow_audio_amplitude_not_file_length() {
+        // 2 s at 2 Hz = 4 samples; 20 peaks/s => 40 bins, one sample every 10 bins.
+        let peaks = peaks_from_pcm(&[0.0, 0.5, -1.0, 0.25], 2).unwrap();
+        assert_eq!(peaks.len(), 40);
+        assert_eq!(peaks[0], 0);
+        assert_eq!(peaks[10], 128);
+        assert_eq!(peaks[20], 255);
+        assert_eq!(peaks[30], 64);
+        assert_eq!(peaks.iter().filter(|&&peak| peak > 0).count(), 3);
+        assert!(peaks_from_pcm(&[], 16_000).is_none());
+    }
 
     #[test]
     fn import_problems_are_stated_not_silent() {

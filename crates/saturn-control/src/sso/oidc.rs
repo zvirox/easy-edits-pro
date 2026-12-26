@@ -13,6 +13,7 @@ use serde_json::Value;
 use url::Url;
 use uuid::Uuid;
 
+use super::crypto::{RsaDigest, rsa_public_key_from_jwk};
 use super::rbac::{Role, map_claims_to_role};
 use super::{SsoAuthSuccess, SsoError};
 
@@ -24,12 +25,6 @@ pub struct OidcConfig {
     pub client_secret: String,
     pub jwks_url: String,
     pub redirect_uri: String,
-    #[serde(default = "default_allow_simulated_claims")]
-    pub allow_simulated_claims: bool,
-}
-
-fn default_allow_simulated_claims() -> bool {
-    true
 }
 
 impl OidcConfig {
@@ -46,13 +41,7 @@ impl OidcConfig {
             client_secret: client_secret.into(),
             jwks_url: jwks_url.into(),
             redirect_uri: redirect_uri.into(),
-            allow_simulated_claims: true,
         }
-    }
-
-    pub fn with_simulated_claims(mut self, allow: bool) -> Self {
-        self.allow_simulated_claims = allow;
-        self
     }
 }
 
@@ -79,7 +68,28 @@ pub struct OidcCallbackRequest {
     pub code: Option<String>,
     pub state: Option<String>,
     pub id_token: Option<String>,
-    pub claims: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct JwtHeader {
+    alg: Option<String>,
+    kid: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Jwks {
+    keys: Vec<Jwk>,
+}
+
+#[derive(Deserialize)]
+struct Jwk {
+    kty: Option<String>,
+    kid: Option<String>,
+    alg: Option<String>,
+    #[serde(rename = "use")]
+    key_use: Option<String>,
+    n: Option<String>,
+    e: Option<String>,
 }
 
 fn now_secs() -> u64 {
@@ -147,39 +157,100 @@ pub fn parse_jwt_payload(jwt: &str) -> Result<Value, SsoError> {
         .map_err(|e| SsoError::InvalidToken(format!("Invalid JSON in JWT payload: {e}")))
 }
 
-/// Helper to create a simulated encoded JWT token for testing.
-pub fn create_simulated_jwt(claims: &Value) -> String {
-    let header = serde_json::json!({
-        "alg": "HS256",
-        "typ": "JWT"
-    });
-    let header_b64 = URL_SAFE_NO_PAD.encode(header.to_string());
-    let payload_b64 = URL_SAFE_NO_PAD.encode(claims.to_string());
-    let signature_b64 = URL_SAFE_NO_PAD.encode("simulated-signature-bytes");
-    format!("{header_b64}.{payload_b64}.{signature_b64}")
-}
-
 /// Verify OIDC claims against provider configuration and extract user identity.
 pub fn verify_oidc_claims(
     config: &OidcConfig,
     req: &OidcCallbackRequest,
     custom_mapping: Option<&HashMap<String, Role>>,
 ) -> Result<SsoAuthSuccess, SsoError> {
-    // Resolve claims: either from `id_token` or simulated `claims` if permitted
-    let claims = match (&req.id_token, &req.claims) {
-        (Some(token), _) => parse_jwt_payload(token)?,
-        (None, Some(c)) => {
-            if !config.allow_simulated_claims && !cfg!(test) {
-                return Err(SsoError::InvalidToken(
-                    "Simulated claims disabled in production; id_token required".into(),
-                ));
+    let jwks = fetch_jwks(&config.jwks_url)?;
+    verify_oidc_claims_with_jwks(config, req, custom_mapping, &jwks)
+}
+
+fn fetch_jwks(url: &str) -> Result<Jwks, SsoError> {
+    // shortcut: fetch keys on each callback; cache with kid-rotation refresh when login volume makes it matter
+    let tls_connector = native_tls::TlsConnector::new()
+        .map_err(|error| SsoError::Internal(format!("OIDC TLS setup failed: {error}")))?;
+    let agent = ureq::AgentBuilder::new()
+        .tls_connector(std::sync::Arc::new(tls_connector))
+        .build();
+    let response = agent
+        .get(url)
+        .timeout(std::time::Duration::from_secs(10))
+        .call()
+        .map_err(|error| SsoError::Internal(format!("Could not fetch OIDC JWKS from {url}: {error}")))?;
+    let body = response
+        .into_string()
+        .map_err(|error| SsoError::Internal(format!("Could not read OIDC JWKS response: {error}")))?;
+    serde_json::from_str(&body)
+        .map_err(|error| SsoError::Internal(format!("OIDC JWKS is not valid JSON: {error}")))
+}
+
+fn verify_oidc_claims_with_jwks(
+    config: &OidcConfig,
+    req: &OidcCallbackRequest,
+    custom_mapping: Option<&HashMap<String, Role>>,
+    jwks: &Jwks,
+) -> Result<SsoAuthSuccess, SsoError> {
+    let token = req
+        .id_token
+        .as_deref()
+        .ok_or_else(|| SsoError::InvalidToken("OIDC callback requires an id_token".into()))?;
+    let parts: Vec<&str> = token.split('.').collect();
+    if parts.len() != 3 {
+        return Err(SsoError::InvalidToken(
+            "JWT must have 3 parts separated by dots".to_string(),
+        ));
+    }
+    let header_bytes = URL_SAFE_NO_PAD
+        .decode(parts[0])
+        .map_err(|error| SsoError::InvalidToken(format!("Failed to decode JWT header: {error}")))?;
+    let header: JwtHeader = serde_json::from_slice(&header_bytes)
+        .map_err(|error| SsoError::InvalidToken(format!("Invalid JWT header: {error}")))?;
+    let alg = header
+        .alg
+        .as_deref()
+        .ok_or_else(|| SsoError::InvalidToken("JWT header missing alg".into()))?;
+    let digest = RsaDigest::for_jwt_alg(alg)
+        .ok_or_else(|| SsoError::InvalidToken(format!("Unsupported JWT alg '{alg}'")))?;
+    let signature = URL_SAFE_NO_PAD
+        .decode(parts[2])
+        .map_err(|error| SsoError::InvalidToken(format!("Failed to decode JWT signature: {error}")))?;
+    let signing_input = format!("{}.{}", parts[0], parts[1]);
+    let mut verified = false;
+    for jwk in &jwks.keys {
+        if jwk.kty.as_deref() != Some("RSA") {
+            continue;
+        }
+        if jwk.key_use.as_deref().is_some_and(|value| value != "sig") {
+            continue;
+        }
+        if let (Some(token_kid), Some(key_kid)) = (header.kid.as_deref(), jwk.kid.as_deref()) {
+            if token_kid != key_kid {
+                continue;
             }
-            c.clone()
         }
-        (None, None) => {
-            return Err(SsoError::MissingSubject);
+        if jwk.alg.as_deref().is_some_and(|value| value != alg) {
+            continue;
         }
-    };
+        let (Some(n), Some(e)) = (jwk.n.as_deref(), jwk.e.as_deref()) else {
+            continue;
+        };
+        let Ok(key) = rsa_public_key_from_jwk(n, e) else {
+            continue;
+        };
+        if digest.verify(&key, signing_input.as_bytes(), &signature) {
+            verified = true;
+            break;
+        }
+    }
+    if !verified {
+        return Err(SsoError::InvalidToken(
+            "JWT signature verification failed".into(),
+        ));
+    }
+
+    let claims = parse_jwt_payload(token)?;
 
     // 1. Verify `sub` claim
     let sub = claims
@@ -260,6 +331,9 @@ pub fn verify_oidc_claims(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sso::test_support::{
+        create_test_jwt, create_unsigned_test_jwt, test_jwks,
+    };
     use serde_json::json;
 
     fn sample_config() -> OidcConfig {
@@ -270,6 +344,16 @@ mod tests {
             "https://idp.example.com/.well-known/jwks.json",
             "http://localhost:3000/callback",
         )
+    }
+
+    fn verify_with_test_jwks(claims: &Value) -> Result<SsoAuthSuccess, SsoError> {
+        let cfg = sample_config();
+        let req = OidcCallbackRequest {
+            id_token: Some(create_test_jwt(claims)),
+            ..Default::default()
+        };
+        let jwks: Jwks = serde_json::from_value(test_jwks()).unwrap();
+        verify_oidc_claims_with_jwks(&cfg, &req, None, &jwks)
     }
 
     #[test]
@@ -286,8 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn test_valid_simulated_claims() {
-        let cfg = sample_config();
+    fn test_valid_signed_id_token() {
         let exp = now_secs() + 3600;
         let claims = json!({
             "sub": "usr_approver",
@@ -296,11 +379,7 @@ mod tests {
             "exp": exp,
             "groups": ["video-approvers"]
         });
-        let req = OidcCallbackRequest {
-            claims: Some(claims),
-            ..Default::default()
-        };
-        let success = verify_oidc_claims(&cfg, &req, None).unwrap();
+        let success = verify_with_test_jwks(&claims).unwrap();
         assert_eq!(success.subject, "usr_approver");
         assert_eq!(success.role, Role::Approver);
         assert_eq!(success.provider, "oidc");
@@ -308,7 +387,6 @@ mod tests {
 
     #[test]
     fn test_expired_token_rejected() {
-        let cfg = sample_config();
         let exp = now_secs() - 100;
         let claims = json!({
             "sub": "usr_approver",
@@ -316,63 +394,55 @@ mod tests {
             "aud": "saturn-client-1",
             "exp": exp,
         });
-        let req = OidcCallbackRequest {
-            claims: Some(claims),
-            ..Default::default()
-        };
-        assert_eq!(verify_oidc_claims(&cfg, &req, None), Err(SsoError::TokenExpired));
+        assert_eq!(
+            verify_with_test_jwks(&claims),
+            Err(SsoError::TokenExpired)
+        );
     }
 
     #[test]
     fn test_invalid_issuer_rejected() {
-        let cfg = sample_config();
         let claims = json!({
             "sub": "usr_approver",
             "iss": "https://wrong.idp.com",
             "aud": "saturn-client-1",
             "exp": now_secs() + 3600,
         });
-        let req = OidcCallbackRequest {
-            claims: Some(claims),
-            ..Default::default()
-        };
-        assert_eq!(verify_oidc_claims(&cfg, &req, None), Err(SsoError::InvalidIssuer));
+        assert_eq!(
+            verify_with_test_jwks(&claims),
+            Err(SsoError::InvalidIssuer)
+        );
     }
 
     #[test]
     fn test_invalid_audience_rejected() {
-        let cfg = sample_config();
         let claims = json!({
             "sub": "usr_approver",
             "iss": "https://idp.example.com",
             "aud": "wrong-client",
             "exp": now_secs() + 3600,
         });
-        let req = OidcCallbackRequest {
-            claims: Some(claims),
-            ..Default::default()
-        };
-        assert_eq!(verify_oidc_claims(&cfg, &req, None), Err(SsoError::InvalidAudience));
+        assert_eq!(
+            verify_with_test_jwks(&claims),
+            Err(SsoError::InvalidAudience)
+        );
     }
 
     #[test]
     fn test_missing_subject_rejected() {
-        let cfg = sample_config();
         let claims = json!({
             "iss": "https://idp.example.com",
             "aud": "saturn-client-1",
             "exp": now_secs() + 3600,
         });
-        let req = OidcCallbackRequest {
-            claims: Some(claims),
-            ..Default::default()
-        };
-        assert_eq!(verify_oidc_claims(&cfg, &req, None), Err(SsoError::MissingSubject));
+        assert_eq!(
+            verify_with_test_jwks(&claims),
+            Err(SsoError::MissingSubject)
+        );
     }
 
     #[test]
     fn test_future_nbf_rejected() {
-        let cfg = sample_config();
         let claims = json!({
             "sub": "usr_approver",
             "iss": "https://idp.example.com",
@@ -380,17 +450,12 @@ mod tests {
             "exp": now_secs() + 7200,
             "nbf": now_secs() + 3600,
         });
-        let req = OidcCallbackRequest {
-            claims: Some(claims),
-            ..Default::default()
-        };
-        let res = verify_oidc_claims(&cfg, &req, None);
+        let res = verify_with_test_jwks(&claims);
         assert!(matches!(res, Err(SsoError::InvalidToken(msg)) if msg.contains("nbf")));
     }
 
     #[test]
     fn test_future_iat_rejected() {
-        let cfg = sample_config();
         let claims = json!({
             "sub": "usr_approver",
             "iss": "https://idp.example.com",
@@ -398,11 +463,73 @@ mod tests {
             "exp": now_secs() + 7200,
             "iat": now_secs() + 3600,
         });
+        let res = verify_with_test_jwks(&claims);
+        assert!(matches!(res, Err(SsoError::InvalidToken(msg)) if msg.contains("iat")));
+    }
+
+    #[test]
+    fn test_tampered_signature_rejected() {
+        let claims = json!({
+            "sub": "usr_approver",
+            "iss": "https://idp.example.com",
+            "aud": "saturn-client-1",
+            "exp": now_secs() + 3600,
+        });
+        let token = create_test_jwt(&claims);
+        let (signing_input, signature) = token.rsplit_once('.').unwrap();
+        let mut bytes = URL_SAFE_NO_PAD.decode(signature).unwrap();
+        bytes[0] ^= 0x01;
+        let tampered = format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(bytes));
+        let cfg = sample_config();
         let req = OidcCallbackRequest {
-            claims: Some(claims),
+            id_token: Some(tampered),
             ..Default::default()
         };
-        let res = verify_oidc_claims(&cfg, &req, None);
-        assert!(matches!(res, Err(SsoError::InvalidToken(msg)) if msg.contains("iat")));
+        let jwks: Jwks = serde_json::from_value(test_jwks()).unwrap();
+        let res = verify_oidc_claims_with_jwks(&cfg, &req, None, &jwks);
+        assert!(matches!(res, Err(SsoError::InvalidToken(msg)) if msg.contains("signature")));
+    }
+
+    #[test]
+    fn test_unsigned_token_and_claims_only_rejected() {
+        let claims = json!({
+            "sub": "usr_approver",
+            "iss": "https://idp.example.com",
+            "aud": "saturn-client-1",
+            "exp": now_secs() + 3600,
+        });
+        let cfg = sample_config();
+        let jwks: Jwks = serde_json::from_value(test_jwks()).unwrap();
+        let unsigned = OidcCallbackRequest {
+            id_token: Some(create_unsigned_test_jwt(&claims)),
+            ..Default::default()
+        };
+        assert!(matches!(
+            verify_oidc_claims_with_jwks(&cfg, &unsigned, None, &jwks),
+            Err(SsoError::InvalidToken(_))
+        ));
+        let claims_only: OidcCallbackRequest =
+            serde_json::from_value(json!({"claims": claims})).unwrap();
+        assert!(matches!(
+            verify_oidc_claims_with_jwks(&cfg, &claims_only, None, &jwks),
+            Err(SsoError::InvalidToken(_))
+        ));
+    }
+
+    #[test]
+    fn test_alg_none_token_rejected() {
+        let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"none","typ":"JWT"}"#);
+        let payload = URL_SAFE_NO_PAD.encode(
+            r#"{"sub":"usr_admin","iss":"https://idp.example.com","aud":"saturn-client-1","exp":9999999999,"groups":["admins"]}"#,
+        );
+        let token = format!("{header}.{payload}.");
+        let cfg = sample_config();
+        let req = OidcCallbackRequest {
+            id_token: Some(token),
+            ..Default::default()
+        };
+        let jwks: Jwks = serde_json::from_value(test_jwks()).unwrap();
+        let res = verify_oidc_claims_with_jwks(&cfg, &req, None, &jwks);
+        assert!(matches!(res, Err(SsoError::InvalidToken(msg)) if msg.contains("Unsupported")));
     }
 }

@@ -179,11 +179,20 @@ pub async fn oidc_callback_handler(
     let audit_params = json!({
         "has_code": req.code.is_some(),
         "has_id_token": req.id_token.is_some(),
-        "has_claims": req.claims.is_some(),
         "state": req.state,
     });
 
-    match server.sso.oidc_callback(&req) {
+    let sso = Arc::clone(&server.sso);
+    let callback_req = req.clone();
+    let callback_result = tokio::task::spawn_blocking(move || sso.oidc_callback(&callback_req))
+        .await
+        .unwrap_or_else(|error| {
+            Err(SsoError::Internal(format!(
+                "OIDC callback task failed: {error}"
+            )))
+        });
+
+    match callback_result {
         Ok(success) => {
             let session_id = format!("sso-oidc-{}", Uuid::new_v4());
             let actor_name = format!("human:{}", success.subject);

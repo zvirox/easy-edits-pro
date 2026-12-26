@@ -16,8 +16,8 @@
 //! The UI forwards every native Save/Export dialog pick through
 //! `register_write_grant` before the driving command runs — the dialog pick
 //! is the consent act, so legitimate flows keep working unchanged. Headless
-//! CI harnesses opt in by setting [`BYPASS_ENV`] themselves. Reads
-//! (`file.open`, import pickers) are out of scope.
+//! CI harnesses opt in by setting [`BYPASS_ENV`] themselves. Reads are
+//! governed separately by `path_validation::ReadGrants`.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2025-2026 zvirox and the Easy Edits Pro authors
 // Also available under the EEP commercial licence — see LICENSING.md
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -30,8 +30,12 @@ pub fn cancel_all_jobs(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn clear_job_history(state: State<'_, AppState>) -> Result<(), String> {
+pub fn clear_job_history(
+    state: State<'_, AppState>,
+    registry: State<'_, ExportJobRegistry>,
+) -> Result<(), String> {
     state.1.clear_history();
+    prune_export_registry(&state.1, &registry);
     Ok(())
 }
 
@@ -66,6 +70,14 @@ pub struct ExportJobDescriptor {
 #[derive(Default)]
 pub struct ExportJobRegistry(pub Mutex<HashMap<u64, ExportJobDescriptor>>);
 
+/// Drop retry entries whose job is no longer in the manager's bounded history.
+fn prune_export_registry(jobs: &saturn_core::JobManager, registry: &ExportJobRegistry) {
+    let live: HashSet<u64> = jobs.list_all().into_iter().map(|job| job.id.0).collect();
+    if let Ok(mut entries) = registry.0.lock() {
+        entries.retain(|job_id, _| live.contains(job_id));
+    }
+}
+
 /// The real queue entry point, shared by queue_export and retry_export:
 /// a detached job on the JobManager workers that reports progress to the
 /// UI through the `export_progress` event.
@@ -78,6 +90,7 @@ pub(super) fn spawn_queued_export(
     preset_name: String,
     settings: saturn_render::RenderSettings,
 ) -> Result<u64, String> {
+    prune_export_registry(&state.1, registry);
     // Retry re-uses the same destination; grants are session-scoped, so the
     // dialog-authorized path from the original queue_export still passes here.
     let project_dir = crate::commands::current_project_dir(state);
@@ -204,4 +217,33 @@ pub fn remove_queued_export(
         }
     }
     Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prune_export_registry_drops_entries_no_longer_in_job_history() {
+        let jobs = saturn_core::JobManager::new(1);
+        let registry = ExportJobRegistry::default();
+        registry.0.lock().unwrap().insert(
+            99,
+            ExportJobDescriptor {
+                output_path: "old.mp4".into(),
+                use_mark_range: false,
+                preset_name: "preset".into(),
+                settings: saturn_render::RenderSettings {
+                    width: 1920,
+                    height: 1080,
+                    frame_rate_numerator: 30,
+                    frame_rate_denominator: 1,
+                    use_hardware_encoding: false,
+                    include_audio: true,
+                },
+            },
+        );
+        prune_export_registry(&jobs, &registry);
+        assert!(registry.0.lock().unwrap().is_empty());
+    }
 }

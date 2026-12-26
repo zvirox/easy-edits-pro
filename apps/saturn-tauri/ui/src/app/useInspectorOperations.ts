@@ -4,7 +4,7 @@
 import { useCallback, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { confirm, open, save } from "@tauri-apps/plugin-dialog";
-import { grantWrite } from "./writeGrants.ts";
+import { grantRead, grantWrite } from "./writeGrants.ts";
 import type {
   Clip,
   ColorAdjustments,
@@ -263,6 +263,7 @@ export function useInspectorOperations({
     if (!selected || typeof selected !== "string") return;
 
     try {
+      await grantRead(selected);
       const items = await invoke<SubtitleItem[]>("import_subtitles_file", { path: selected });
       if (!items || items.length === 0) {
         setNotice("No subtitles found in file");

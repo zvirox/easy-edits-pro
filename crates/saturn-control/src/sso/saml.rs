@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2025-2026 zvirox and the Easy Edits Pro authors
 // Also available under the EEP commercial licence — see LICENSING.md
-//! SAML 2.0 authentication provider and roxmltree assertion parsing for Enterprise SSO.
+//! SAML 2.0 authentication provider and signed assertion validation for Enterprise SSO.
 
 use std::collections::HashMap;
 
@@ -11,7 +11,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::crypto::rsa_public_key_from_certificate;
 use super::rbac::{Role, map_saml_attributes_to_role};
+use super::xmlsig::verify_signed_assertion;
 use super::{SsoAuthSuccess, SsoError};
 
 /// SAML 2.0 Identity Provider configuration.
@@ -88,14 +90,29 @@ fn parse_saml_datetime(s: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(s)
         .map(|dt| dt.with_timezone(&Utc))
         .or_else(|_| {
-            // Try standard ISO-8601 UTC representation (e.g. 2026-11-18T12:00:00Z)
+            // Try standard ISO-8601 UTC representation (e.g., 2026-11-18T12:00:00Z)
             chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%SZ")
                 .map(|ndt| DateTime::<Utc>::from_naive_utc_and_offset(ndt, Utc))
         })
         .ok()
 }
 
-/// Parse and validate SAML 2.0 assertion using `roxmltree`.
+fn collect_nodes<'a, 'input>(
+    node: roxmltree::Node<'a, 'input>,
+    skip: roxmltree::NodeId,
+    out: &mut Vec<roxmltree::Node<'a, 'input>>,
+) {
+    if node.id() == skip {
+        return;
+    }
+    out.push(node);
+    for child in node.children() {
+        collect_nodes(child, skip, out);
+    }
+}
+
+/// Parse and validate a signed SAML 2.0 assertion. Identity and role fields
+/// are read only from the assertion covered by the verified XML signature.
 pub fn parse_and_validate_saml_response(
     config: &SamlConfig,
     req: &SamlCallbackRequest,
@@ -124,10 +141,17 @@ pub fn parse_and_validate_saml_response(
     let doc = roxmltree::Document::parse(xml_str)
         .map_err(|_| SsoError::InvalidSamlXml)?;
 
-    // 3. Validate Issuer against config.idp_entity_id
+    // 3. Verify the enveloped XML signature before trusting any claim.
+    let public_key = rsa_public_key_from_certificate(&config.idp_certificate)
+        .map_err(|error| SsoError::Internal(format!("SAML IdP certificate is invalid: {error}")))?;
+    let (assertion, signature_id) = verify_signed_assertion(&doc, &public_key)?;
+    let mut nodes = Vec::new();
+    collect_nodes(assertion, signature_id, &mut nodes);
+
+    // 4. Validate Issuer against config.idp_entity_id
     let mut found_issuer = false;
-    for node in doc.descendants() {
-        if node.tag_name().name() == "Issuer" {
+    for node in &nodes {
+        if node.is_element() && node.tag_name().name() == "Issuer" {
             if let Some(text) = node.text() {
                 let trimmed = text.trim();
                 if !trimmed.is_empty() {
@@ -143,10 +167,13 @@ pub fn parse_and_validate_saml_response(
         return Err(SsoError::InvalidIssuer);
     }
 
-    // 4. Validate Audience against config.sp_entity_id
+    // 5. Validate Audience against config.sp_entity_id
     let mut has_audience_restriction = false;
     let mut audiences = Vec::new();
-    for node in doc.descendants() {
+    for node in &nodes {
+        if !node.is_element() {
+            continue;
+        }
         if node.tag_name().name() == "AudienceRestriction" {
             has_audience_restriction = true;
         }
@@ -166,10 +193,10 @@ pub fn parse_and_validate_saml_response(
         return Err(SsoError::InvalidAudience);
     }
 
-    // 5. Extract Subject NameID
+    // 6. Extract Subject NameID
     let mut name_id_opt = None;
-    for node in doc.descendants() {
-        if node.tag_name().name() == "NameID" {
+    for node in &nodes {
+        if node.is_element() && node.tag_name().name() == "NameID" {
             if let Some(text) = node.text() {
                 let trimmed = text.trim();
                 if !trimmed.is_empty() {
@@ -182,10 +209,10 @@ pub fn parse_and_validate_saml_response(
 
     let subject = name_id_opt.ok_or(SsoError::MissingSubject)?;
 
-    // 6. Validate Conditions (NotBefore & NotOnOrAfter)
+    // 7. Validate Conditions (NotBefore & NotOnOrAfter)
     let now = Utc::now();
-    for node in doc.descendants() {
-        if node.tag_name().name() == "Conditions" {
+    for node in &nodes {
+        if node.is_element() && node.tag_name().name() == "Conditions" {
             if let Some(not_on_or_after_str) = node.attribute("NotOnOrAfter") {
                 if let Some(not_on_or_after) = parse_saml_datetime(not_on_or_after_str) {
                     if now >= not_on_or_after {
@@ -204,10 +231,10 @@ pub fn parse_and_validate_saml_response(
         }
     }
 
-    // 5. Extract AttributeStatements
+    // 8. Extract AttributeStatements
     let mut attributes: HashMap<String, Vec<String>> = HashMap::new();
-    for node in doc.descendants() {
-        if node.tag_name().name() == "Attribute" {
+    for node in &nodes {
+        if node.is_element() && node.tag_name().name() == "Attribute" {
             let attr_name = node
                 .attribute("Name")
                 .or_else(|| node.attribute("FriendlyName"));
@@ -215,7 +242,7 @@ pub fn parse_and_validate_saml_response(
             if let Some(name) = attr_name {
                 let mut vals = Vec::new();
                 for child in node.children() {
-                    if child.tag_name().name() == "AttributeValue" {
+                    if child.is_element() && child.tag_name().name() == "AttributeValue" {
                         if let Some(txt) = child.text() {
                             vals.push(txt.trim().to_string());
                         }
@@ -228,10 +255,10 @@ pub fn parse_and_validate_saml_response(
         }
     }
 
-    // 6. Map attributes to Role
+    // 9. Map attributes to Role
     let role = map_saml_attributes_to_role(&attributes, custom_mapping);
 
-    // 7. Extract optional display name and email
+    // 10. Extract optional display name and email
     let display_name = attributes
         .get("displayName")
         .or_else(|| attributes.get("name"))
@@ -260,7 +287,8 @@ pub fn parse_and_validate_saml_response(
     })
 }
 
-/// Helper to create valid sample SAML XML assertion string for testing.
+/// Build a signed sample SAML assertion for the SSO tests. Uses the embedded
+/// test IdP key and matches [`crate::sso::test_support::test_idp_certificate`].
 pub fn create_test_saml_assertion(
     subject: &str,
     role: &str,
@@ -269,40 +297,54 @@ pub fn create_test_saml_assertion(
     issuer: &str,
     audience: &str,
 ) -> String {
+    use crate::sso::crypto::RsaDigest;
+    use crate::sso::test_support::test_private_key;
+    use sha2::{Digest, Sha256};
+
+    const ASSERTION_NS: &str = "urn:oasis:names:tc:SAML:2.0:assertion";
+    const DS_NS: &str = "http://www.w3.org/2000/09/xmldsig#";
+    const EXC_C14N: &str = "http://www.w3.org/2001/10/xml-exc-c14n#";
+    const ENVELOPED: &str = "http://www.w3.org/2000/09/xmldsig#enveloped-signature";
+
+    let body = format!(
+        r#"<saml2:Issuer>{issuer}</saml2:Issuer><saml2:Subject><saml2:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">{subject}</saml2:NameID></saml2:Subject><saml2:Conditions NotBefore="{not_before}" NotOnOrAfter="{not_on_or_after}"><saml2:AudienceRestriction><saml2:Audience>{audience}</saml2:Audience></saml2:AudienceRestriction></saml2:Conditions><saml2:AttributeStatement><saml2:Attribute Name="Role"><saml2:AttributeValue>{role}</saml2:AttributeValue></saml2:Attribute></saml2:AttributeStatement>"#
+    );
+    let canonical_assertion = format!(
+        r#"<saml2:Assertion xmlns:saml2="{ASSERTION_NS}" ID="_assert123" Version="2.0">{body}</saml2:Assertion>"#
+    );
+    let digest = STANDARD.encode(Sha256::digest(canonical_assertion.as_bytes()));
+    let signed_info = format!(
+        r##"<ds:SignedInfo xmlns:ds="{DS_NS}"><ds:CanonicalizationMethod Algorithm="{EXC_C14N}"></ds:CanonicalizationMethod><ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"></ds:SignatureMethod><ds:Reference URI="#_assert123"><ds:Transforms><ds:Transform Algorithm="{ENVELOPED}"></ds:Transform><ds:Transform Algorithm="{EXC_C14N}"></ds:Transform></ds:Transforms><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"></ds:DigestMethod><ds:DigestValue>{digest}</ds:DigestValue></ds:Reference></ds:SignedInfo>"##
+    );
+    let signature = STANDARD.encode(
+        RsaDigest::Sha256
+            .sign(&test_private_key(), signed_info.as_bytes())
+            .expect("sign test SAML assertion"),
+    );
     format!(
-        r#"<saml2p:Response xmlns:saml2p="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml2="urn:oasis:names:tc:SAML:2.0:assertion" ID="_resp123" Version="2.0">
-  <saml2:Issuer>{issuer}</saml2:Issuer>
-  <saml2:Assertion ID="_assert123" Version="2.0">
-    <saml2:Issuer>{issuer}</saml2:Issuer>
-    <saml2:Subject>
-      <saml2:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">{subject}</saml2:NameID>
-    </saml2:Subject>
-    <saml2:Conditions NotBefore="{not_before}" NotOnOrAfter="{not_on_or_after}">
-      <saml2:AudienceRestriction>
-        <saml2:Audience>{audience}</saml2:Audience>
-      </saml2:AudienceRestriction>
-    </saml2:Conditions>
-    <saml2:AttributeStatement>
-      <saml2:Attribute Name="Role">
-        <saml2:AttributeValue>{role}</saml2:AttributeValue>
-      </saml2:Attribute>
-    </saml2:AttributeStatement>
-  </saml2:Assertion>
-</saml2p:Response>"#
+        r#"<saml2p:Response xmlns:saml2p="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml2="{ASSERTION_NS}" ID="_resp123" Version="2.0"><saml2:Issuer>{issuer}</saml2:Issuer><saml2:Assertion ID="_assert123" Version="2.0"><ds:Signature xmlns:ds="{DS_NS}">{signed_info}<ds:SignatureValue>{signature}</ds:SignatureValue></ds:Signature>{body}</saml2:Assertion></saml2p:Response>"#
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sso::test_support::test_idp_certificate;
 
     fn sample_config() -> SamlConfig {
         SamlConfig::new(
             "https://idp.example.com/entity",
             "https://idp.example.com/sso",
-            "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A...",
+            test_idp_certificate(),
             "saturn-sp-1",
         )
+    }
+
+    fn callback(xml: &str) -> SamlCallbackRequest {
+        SamlCallbackRequest {
+            saml_response: STANDARD.encode(xml.as_bytes()),
+            relay_state: None,
+        }
     }
 
     #[test]
@@ -328,12 +370,7 @@ mod tests {
             "https://idp.example.com/entity",
             "saturn-sp-1",
         );
-        let b64 = STANDARD.encode(xml.as_bytes());
-        let req = SamlCallbackRequest {
-            saml_response: b64,
-            relay_state: None,
-        };
-        let success = parse_and_validate_saml_response(&cfg, &req, None).unwrap();
+        let success = parse_and_validate_saml_response(&cfg, &callback(&xml), None).unwrap();
         assert_eq!(success.subject, "editor@example.com");
         assert_eq!(success.role, Role::Approver);
         assert_eq!(success.provider, "saml");
@@ -350,13 +387,8 @@ mod tests {
             "https://rogue-idp.com",
             "saturn-sp-1",
         );
-        let b64 = STANDARD.encode(xml.as_bytes());
-        let req = SamlCallbackRequest {
-            saml_response: b64,
-            relay_state: None,
-        };
         assert_eq!(
-            parse_and_validate_saml_response(&cfg, &req, None),
+            parse_and_validate_saml_response(&cfg, &callback(&xml), None),
             Err(SsoError::InvalidIssuer)
         );
     }
@@ -372,13 +404,8 @@ mod tests {
             "https://idp.example.com/entity",
             "wrong-sp-audience",
         );
-        let b64 = STANDARD.encode(xml.as_bytes());
-        let req = SamlCallbackRequest {
-            saml_response: b64,
-            relay_state: None,
-        };
         assert_eq!(
-            parse_and_validate_saml_response(&cfg, &req, None),
+            parse_and_validate_saml_response(&cfg, &callback(&xml), None),
             Err(SsoError::InvalidAudience)
         );
     }
@@ -394,13 +421,8 @@ mod tests {
             "https://idp.example.com/entity",
             "saturn-sp-1",
         );
-        let b64 = STANDARD.encode(xml.as_bytes());
-        let req = SamlCallbackRequest {
-            saml_response: b64,
-            relay_state: None,
-        };
         assert_eq!(
-            parse_and_validate_saml_response(&cfg, &req, None),
+            parse_and_validate_saml_response(&cfg, &callback(&xml), None),
             Err(SsoError::SamlAssertionExpired)
         );
     }
@@ -408,9 +430,8 @@ mod tests {
     #[test]
     fn test_malformed_xml_rejected() {
         let cfg = sample_config();
-        let b64 = STANDARD.encode("not valid xml");
         let req = SamlCallbackRequest {
-            saml_response: b64,
+            saml_response: STANDARD.encode("not valid xml"),
             relay_state: None,
         };
         assert_eq!(
@@ -422,15 +443,59 @@ mod tests {
     #[test]
     fn test_missing_subject_rejected() {
         let cfg = sample_config();
-        let xml = r#"<saml2:Assertion xmlns:saml2="urn:oasis:names:tc:SAML:2.0:assertion"><saml2:Issuer>https://idp.example.com/entity</saml2:Issuer><saml2:Conditions NotOnOrAfter="2099-01-01T00:00:00Z"/></saml2:Assertion>"#;
-        let b64 = STANDARD.encode(xml.as_bytes());
-        let req = SamlCallbackRequest {
-            saml_response: b64,
-            relay_state: None,
-        };
+        let xml = create_test_saml_assertion(
+            "",
+            "Approver",
+            "2020-01-01T00:00:00Z",
+            "2099-01-01T00:00:00Z",
+            "https://idp.example.com/entity",
+            "saturn-sp-1",
+        );
         assert_eq!(
-            parse_and_validate_saml_response(&cfg, &req, None),
+            parse_and_validate_saml_response(&cfg, &callback(&xml), None),
             Err(SsoError::MissingSubject)
         );
+    }
+
+    #[test]
+    fn test_unsigned_saml_assertion_rejected() {
+        let cfg = sample_config();
+        let xml = r#"<saml2:Assertion xmlns:saml2="urn:oasis:names:tc:SAML:2.0:assertion" ID="_assert123" Version="2.0"><saml2:Issuer>https://idp.example.com/entity</saml2:Issuer><saml2:Subject><saml2:NameID>admin@example.com</saml2:NameID></saml2:Subject><saml2:Conditions NotOnOrAfter="2099-01-01T00:00:00Z"><saml2:AudienceRestriction><saml2:Audience>saturn-sp-1</saml2:Audience></saml2:AudienceRestriction></saml2:Conditions><saml2:AttributeStatement><saml2:Attribute Name="Role"><saml2:AttributeValue>Admin</saml2:AttributeValue></saml2:Attribute></saml2:AttributeStatement></saml2:Assertion>"#;
+        let res = parse_and_validate_saml_response(&cfg, &callback(xml), None);
+        assert!(matches!(res, Err(SsoError::InvalidToken(msg)) if msg.contains("not signed")));
+    }
+
+    #[test]
+    fn test_tampered_saml_assertion_rejected() {
+        let cfg = sample_config();
+        let xml = create_test_saml_assertion(
+            "editor@example.com",
+            "Approver",
+            "2020-01-01T00:00:00Z",
+            "2099-01-01T00:00:00Z",
+            "https://idp.example.com/entity",
+            "saturn-sp-1",
+        );
+        let tampered = xml.replace("editor@example.com", "admin@example.com");
+        let res = parse_and_validate_saml_response(&cfg, &callback(&tampered), None);
+        assert!(matches!(res, Err(SsoError::InvalidToken(_))));
+    }
+
+    #[test]
+    fn test_tampered_saml_signature_rejected() {
+        let cfg = sample_config();
+        let xml = create_test_saml_assertion(
+            "editor@example.com",
+            "Approver",
+            "2020-01-01T00:00:00Z",
+            "2099-01-01T00:00:00Z",
+            "https://idp.example.com/entity",
+            "saturn-sp-1",
+        );
+        let marker = "<ds:SignatureValue>";
+        let start = xml.find(marker).unwrap() + marker.len();
+        let tampered = format!("{}AAAA{}", &xml[..start], &xml[start + 4..]);
+        let res = parse_and_validate_saml_response(&cfg, &callback(&tampered), None);
+        assert!(matches!(res, Err(SsoError::InvalidToken(_))));
     }
 }

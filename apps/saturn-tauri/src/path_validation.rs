@@ -2,7 +2,10 @@
 // Copyright (c) 2025-2026 zvirox and the Easy Edits Pro authors
 // Also available under the EEP commercial licence — see LICENSING.md
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager};
+
+use crate::write_grants::normalize_target;
 
 /// Errors that can occur during path validation
 #[derive(Debug, thiserror::Error)]
@@ -11,8 +14,6 @@ pub enum PathValidationError {
     DirectoryTraversal,
     #[error("Path is not within allowed directories")]
     NotAllowed,
-    #[error("Path does not exist")]
-    NotFound,
     #[error("Path is not a file")]
     NotAFile,
     #[error("Path is not a directory")]
@@ -23,13 +24,51 @@ pub enum PathValidationError {
     IoError(#[from] std::io::Error),
 }
 
+/// Session-scoped read grants: exact files the user picked in a native Open
+/// dialog, mirroring [`crate::write_grants::WriteGrants`]. Cleared on project
+/// switch/close; never reachable from the MCP bridge.
+#[derive(Clone, Default)]
+pub struct ReadGrants {
+    grants: Arc<Mutex<Vec<PathBuf>>>,
+}
+
+impl ReadGrants {
+    pub fn grant(&self, path: &Path) -> Result<(), String> {
+        let normalized = normalize_target(path)?;
+        let mut grants = self
+            .grants
+            .lock()
+            .map_err(|_| "Read-grant store unavailable".to_string())?;
+        if !grants.contains(&normalized) {
+            grants.push(normalized);
+        }
+        Ok(())
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut grants) = self.grants.lock() {
+            grants.clear();
+        }
+    }
+
+    fn contains(&self, canonical: &Path) -> bool {
+        self.grants
+            .lock()
+            .map(|grants| grants.iter().any(|granted| granted == canonical))
+            .unwrap_or(false)
+    }
+}
+
+#[tauri::command]
+pub fn register_read_grant(app: AppHandle, path: String) -> Result<(), String> {
+    app.state::<ReadGrants>().grant(Path::new(&path))
+}
+
 /// Configuration for path validation
 #[derive(Debug, Clone)]
 pub struct PathValidationConfig {
     /// Root directories that are allowed for file operations
     pub allowed_roots: Vec<PathBuf>,
-    /// Whether to require the path to exist
-    pub must_exist: bool,
     /// Whether the path must be a file (vs directory)
     pub must_be_file: bool,
     /// Maximum allowed file size in bytes (None = no limit)
@@ -40,7 +79,6 @@ impl Default for PathValidationConfig {
     fn default() -> Self {
         Self {
             allowed_roots: Vec::new(),
-            must_exist: true,
             must_be_file: true,
             max_file_size: None,
         }
@@ -74,14 +112,6 @@ pub fn validate_path(
         .canonicalize()
         .map_err(|e| PathValidationError::CanonicalizationFailed(e.to_string()))?;
 
-    // Check for directory traversal attempts in the original path
-    // (canonicalize resolves them, but we want to detect malicious intent)
-    let path_str = path.to_string_lossy();
-    if path_str.contains("..") {
-        // Allow .. only if it's within an allowed root after canonicalization
-        // This is a defense-in-depth check
-    }
-
     // Check if path is within allowed roots
     if !config.allowed_roots.is_empty() {
         let is_allowed = config
@@ -91,11 +121,6 @@ pub fn validate_path(
         if !is_allowed {
             return Err(PathValidationError::NotAllowed);
         }
-    }
-
-    // Check existence
-    if config.must_exist && !canonical.exists() {
-        return Err(PathValidationError::NotFound);
     }
 
     // Check file/directory type
@@ -126,59 +151,30 @@ pub fn validate_path(
     Ok(canonical)
 }
 
+/// Pure root/grant decision, split out so tests can exercise it without a Tauri app.
+fn read_allowed(canonical: &Path, roots: &[PathBuf], granted: bool) -> bool {
+    granted || roots.iter().any(|root| canonical.starts_with(root))
+}
+
 /// Convenience function for validating a file path for reading
 pub fn validate_read_path(
     app: &AppHandle,
     path: &str,
     max_size: Option<u64>,
 ) -> Result<PathBuf, PathValidationError> {
-    let allowed_roots = get_default_allowed_roots(app);
-    let config = PathValidationConfig {
-        allowed_roots,
-        must_exist: true,
+    let mut config = PathValidationConfig {
+        allowed_roots: get_default_allowed_roots(app),
         must_be_file: true,
         max_file_size: max_size,
     };
-    validate_path(Path::new(path), &config)
-}
-
-/// Convenience function for validating a file path for writing
-pub fn validate_write_path(
-    app: &AppHandle,
-    path: &str,
-    max_size: Option<u64>,
-) -> Result<PathBuf, PathValidationError> {
-    let allowed_roots = get_default_allowed_roots(app);
-    let config = PathValidationConfig {
-        allowed_roots,
-        must_exist: false, // File may not exist yet for writing
-        must_be_file: true,
-        max_file_size: max_size,
-    };
-    // For writing, we need to check the parent directory
-    let path = Path::new(path);
-    let parent = path.parent().ok_or(PathValidationError::NotAllowed)?;
-    validate_path(parent, &config)?;
-    // Also validate the full path (will fail if file exists but is not a file)
-    if path.exists() {
-        validate_path(path, &config)?;
+    let canonical = Path::new(path)
+        .canonicalize()
+        .map_err(|error| PathValidationError::CanonicalizationFailed(error.to_string()))?;
+    let granted = app.state::<ReadGrants>().contains(&canonical);
+    if !read_allowed(&canonical, &config.allowed_roots, granted) {
+        return Err(PathValidationError::NotAllowed);
     }
-    Ok(path.to_path_buf())
-}
-
-/// Validate a directory path
-pub fn validate_dir_path(
-    app: &AppHandle,
-    path: &str,
-    must_exist: bool,
-) -> Result<PathBuf, PathValidationError> {
-    let allowed_roots = get_default_allowed_roots(app);
-    let config = PathValidationConfig {
-        allowed_roots,
-        must_exist,
-        must_be_file: false,
-        max_file_size: None,
-    };
+    config.allowed_roots.push(canonical);
     validate_path(Path::new(path), &config)
 }
 
@@ -196,7 +192,6 @@ mod tests {
 
         let config = PathValidationConfig {
             allowed_roots: vec![dir.path().to_path_buf()],
-            must_exist: true,
             must_be_file: true,
             max_file_size: None,
         };
@@ -215,7 +210,6 @@ mod tests {
 
         let config = PathValidationConfig {
             allowed_roots: vec![dir1.path().to_path_buf()],
-            must_exist: true,
             must_be_file: true,
             max_file_size: None,
         };
@@ -236,7 +230,6 @@ mod tests {
 
         let config = PathValidationConfig {
             allowed_roots: vec![dir.path().to_path_buf()],
-            must_exist: true,
             must_be_file: true,
             max_file_size: None,
         };
@@ -247,6 +240,26 @@ mod tests {
     }
 
     #[test]
+    fn read_grant_allows_user_picked_file_outside_roots() {
+        let roots = tempdir().unwrap();
+        let picked = tempdir().unwrap();
+        let file = picked.path().join("captions.srt");
+        fs::write(&file, b"1\n00:00:00,000 --> 00:00:01,000\nHi\n").unwrap();
+        let canonical = file.canonicalize().unwrap();
+        assert!(!read_allowed(&canonical, &[roots.path().to_path_buf()], false));
+
+        let grants = ReadGrants::default();
+        grants.grant(&file).unwrap();
+        assert!(read_allowed(
+            &canonical,
+            &[roots.path().to_path_buf()],
+            grants.contains(&canonical)
+        ));
+        grants.clear();
+        assert!(!grants.contains(&canonical));
+    }
+
+    #[test]
     fn test_validate_path_enforces_file_size() {
         let dir = tempdir().unwrap();
         let file = dir.path().join("large.txt");
@@ -254,7 +267,6 @@ mod tests {
 
         let config = PathValidationConfig {
             allowed_roots: vec![dir.path().to_path_buf()],
-            must_exist: true,
             must_be_file: true,
             max_file_size: Some(500),
         };

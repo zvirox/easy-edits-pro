@@ -97,17 +97,20 @@ pub async fn import_network_media(
     std::fs::write(&target_file, &bytes)
         .map_err(|e| format!("Failed to write downloaded network media: {e}"))?;
 
-    let _ = app.asset_protocol_scope().allow_file(&target_file);
-    register_allowed_media_path(&target_file);
-
     saturn_render::init_media_runtime()?;
     let discoverer = Discoverer::new(gstreamer::ClockTime::from_seconds(30))
         .map_err(|error| format!("Could not create media scanner: {error}"))?;
 
-    let (kind, duration, width, height, fps, audio_channels, codec, _probe_ok) =
+    let (kind, duration, width, height, fps, audio_channels, codec, probe_ok) =
         probe_media_file(&discoverer, &target_file);
+    if let Some(reason) = super::media::import_problem_reason(probe_ok, &kind) {
+        let _ = std::fs::remove_file(&target_file);
+        return Err(format!("Downloaded asset could not be used: {reason}"));
+    }
+    let _ = app.asset_protocol_scope().allow_file(&target_file);
+    register_allowed_media_path(&target_file);
     let waveform = if matches!(kind, MediaKind::Audio | MediaKind::Video) {
-        generate_waveform_peaks(&target_file)
+        generate_waveform_peaks(&target_file, duration)
     } else {
         None
     };

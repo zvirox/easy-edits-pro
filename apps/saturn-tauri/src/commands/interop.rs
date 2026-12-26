@@ -10,20 +10,22 @@ pub async fn export_timeline_interop(
     format: String,
     path: Option<String>,
 ) -> Result<String, String> {
-    let engine = state
-        .0
-        .lock()
-        .map_err(|_| "Editor state is unavailable".to_string())?;
-    let doc = engine.document();
-    let content = match format.to_lowercase().as_str() {
-        "edl" | "cmx3600" => export_cmx3600_edl(doc)?,
-        "fcpxml" | "fcp" => export_fcpxml(doc)?,
-        "premiere_xml" | "premiere" | "xml" | "xmeml" => export_xmeml_xml(doc)?,
-        "otio" | "opentimelineio" => export_otio(doc)?,
-        _ => {
-            return Err(format!(
-                "Unsupported interchange format: {format}. Supported: 'edl', 'fcpxml', 'xmeml' (premiere_xml alias), 'otio'"
-            ));
+    let content = {
+        let engine = state
+            .0
+            .lock()
+            .map_err(|_| "Editor state is unavailable".to_string())?;
+        let doc = engine.document();
+        match format.to_lowercase().as_str() {
+            "edl" | "cmx3600" => export_cmx3600_edl(doc)?,
+            "fcpxml" | "fcp" => export_fcpxml(doc)?,
+            "premiere_xml" | "premiere" | "xml" | "xmeml" => export_xmeml_xml(doc)?,
+            "otio" | "opentimelineio" => export_otio(doc)?,
+            _ => {
+                return Err(format!(
+                    "Unsupported interchange format: {format}. Supported: 'edl', 'fcpxml', 'xmeml' (premiere_xml alias), 'otio'"
+                ));
+            }
         }
     };
 
@@ -115,9 +117,5 @@ pub fn reveal_path(path: String) -> Result<(), String> {
     if !directory.is_dir() {
         return Err(format!("Directory not found: {}", directory.display()));
     }
-    std::process::Command::new("xdg-open")
-        .arg(&directory)
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("Could not open file manager: {error}"))
+    saturn_platform::open_in_file_manager(&directory)
 }

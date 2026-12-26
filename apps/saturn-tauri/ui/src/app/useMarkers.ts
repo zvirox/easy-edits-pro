@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type { Marker, MarkerKind, ProjectDocument } from "./projectTypes";
 import { PANEL_OPEN_EVENT } from "../features/dock/panelEvents";
-import { grantWrite } from "./writeGrants.ts";
+import { grantRead, grantWrite } from "./writeGrants.ts";
 import { defaultMarkerRange, splitMarkerTarget, type SplitDomain, type SplitEdge } from "../features/markers/markerList";
 import { TICKS_PER_SECOND } from "./projectTypes";
 
@@ -236,6 +236,7 @@ export function useMarkers({
         filters: [{ name: "Marker CSV", extensions: ["csv"] }],
       });
       if (!path || typeof path !== "string") return;
+      await grantRead(path);
       const csv = await invoke<string>("read_markers_file", { path });
       const result = await runCommand<{ imported: number }>("marker.import_csv", {
         csv,

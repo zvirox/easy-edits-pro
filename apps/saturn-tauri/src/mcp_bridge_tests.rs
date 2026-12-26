@@ -4,6 +4,24 @@
 use super::*;
 
 #[test]
+fn bridge_tool_policy_denies_unknown_and_gates_every_dispatched_method() {
+    use saturn_core::catalogue::policy::{SessionMode, SessionPolicy};
+
+    let default_policy = SessionPolicy::default();
+    assert!(check_bridge_tool("doc_inspect", &default_policy).is_ok());
+    assert!(check_bridge_tool("command_run", &default_policy).is_ok());
+    let err = check_bridge_tool("vision_extract_frame_sheet", &default_policy).unwrap_err();
+    assert!(err.to_lowercase().contains("filesystem"), "{err}");
+
+    let no_tiers = SessionPolicy::new(SessionMode::Autopilot, &[], &[]);
+    let err = check_bridge_tool("media_preview", &no_tiers).unwrap_err();
+    assert!(err.contains("PermissionDenied"), "{err}");
+
+    let err = check_bridge_tool("not_a_real_tool", &default_policy).unwrap_err();
+    assert!(err.contains("not allowed"), "{err}");
+}
+
+#[test]
 fn media_preview_reports_honest_absence_of_still_frames() {
     let mut engine = saturn_core::EditorEngine::default();
     engine

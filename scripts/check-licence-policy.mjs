@@ -45,12 +45,13 @@ const WORKSPACES = [
 // with deny.toml's exceptions and the workspace member lists.
 const ROOT_AGPL = [
   "saturn-audio-dsp", "saturn-cli", "saturn-commands", "saturn-control", "saturn-core",
-  "saturn-graphics", "saturn-mcp", "saturn-perception", "saturn-plugin-fixture",
-  "saturn-plugin-worker", "saturn-project", "saturn-render", "saturn-text", "saturn-timeline",
+  "saturn-graphics", "saturn-mcp", "saturn-perception", "saturn-platform",
+  "saturn-plugin-fixture", "saturn-plugin-worker", "saturn-project", "saturn-render",
+  "saturn-text", "saturn-timeline",
 ];
 const DESKTOP_AGPL = [
-  "saturn-audio-dsp", "saturn-core", "saturn-perception", "saturn-render", "saturn-tauri",
-  "saturn-text",
+  "saturn-audio-dsp", "saturn-core", "saturn-mcp", "saturn-perception", "saturn-platform",
+  "saturn-render", "saturn-tauri", "saturn-text",
 ];
 
 // Production JS identifiers accepted by the plan (deny-by-default; anything
